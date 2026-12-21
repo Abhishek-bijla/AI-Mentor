@@ -1,0 +1,4 @@
+# Optional offline speech-to-text (A6-3). Installed by scripts\install.ps1 -Voice.
+faster-whisper==1.2.1
+# Faster Whisper 1.2.1 passes metadata_errors, which PyAV 19 removed.
+av==18.1.1
