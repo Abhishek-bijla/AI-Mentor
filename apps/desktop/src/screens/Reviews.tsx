@@ -53,7 +53,7 @@ function ReviewCard({ item, onDone }: { item: ReviewItem; onDone: () => void }) 
   );
 }
 
-export function Reviews() {
+export function Reviews({ embedded = false }: { embedded?: boolean }) {
   const due = useAsync(() => api.reviewsDue(), []);
   const upcoming = useAsync(() => api.reviewsUpcoming(), []);
   const refresh = () => {
@@ -61,13 +61,13 @@ export function Reviews() {
     upcoming.reload();
   };
   return (
-    <div className="screen">
-      <h2>Reviews</h2>
+    <div className={embedded ? "" : "screen"}>
+      {embedded ? null : <h2>Reviews</h2>}
       <p className="muted">Spaced recall: short checks on skills you have learned, timed to fight forgetting.</p>
       <h3>Due now</h3>
       <ErrorBox error={due.error} />
       {due.loading && !due.data ? <Spinner label="Loading…" /> : null}
-      {due.data && due.data.length === 0 ? <p>Nothing due. 🎉</p> : null}
+      {due.data && due.data.length === 0 ? <p>Nothing due.</p> : null}
       {due.data?.map((r) => <ReviewCard key={r.id} item={r} onDone={refresh} />)}
       <h3>Upcoming</h3>
       <ErrorBox error={upcoming.error} />

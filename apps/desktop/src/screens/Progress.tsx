@@ -2,7 +2,7 @@ import type { Progress as ProgressT, SpeedStat } from "../api/contract";
 import { api } from "../api/client";
 import { useAsync } from "../lib/useAsync";
 import { xpBar } from "../lib/xp";
-import { ErrorBox, Spinner } from "../components/Common";
+import { ErrorBox, Skeleton } from "../components/Common";
 import { SkillTree } from "../components/SkillTree";
 import { fmtDate, fmtMs, pct } from "../lib/format";
 
@@ -56,14 +56,46 @@ export function speedTrendText(s: SpeedStat): string {
   return s.trend;
 }
 
-export function Progress() {
+const QUESTIONS: [string, string][] = [
+  ["Analyse my learning", "Analyse my learning. What is going well, what is weak, and what should I do next?"],
+  ["What should I study next?", "What should I study next?"],
+  ["Explain my mistakes", "Go through my mistakes so far and tell me what to fix first."],
+];
+
+export function Progress({ onAsk }: { onAsk?: (question: string) => void } = {}) {
   const p = useAsync(() => api.progress(), []);
+  const lessons = useAsync(() => api.lessons(), []);
   const d = p.data;
+  const started = lessons.data?.filter((l) => l.standing.level !== "new") ?? [];
   return (
-    <div className="screen">
-      <h2>Progress</h2>
-      <ErrorBox error={p.error} />
-      {p.loading && !d ? <Spinner label="Loading…" /> : null}
+    <div className="page wide">
+      <h1>Progress</h1>
+      {onAsk ? (
+        <section className="card" aria-label="Ask about your learning">
+          <h2>Ask your tutor about your learning</h2>
+          <p className="muted">The AI on this laptop reads your lessons, exercises, cards, notes, plan, books and chat titles. Nothing leaves this computer.</p>
+          <div className="actions">{QUESTIONS.map(([label, q]) => <button key={label} type="button" onClick={() => onAsk(q)}>{label}</button>)}</div>
+        </section>
+      ) : null}
+      <section aria-label="What you can do" data-testid="evidence">
+        <h2>What your work shows</h2>
+        <ErrorBox error={lessons.error} retry={lessons.reload} />
+        {!lessons.data && !lessons.error ? <Skeleton lines={4} /> : null}
+        {lessons.data && !started.length ? <p className="muted">Nothing yet. Open a lesson and solve a problem, and the result will be recorded here.</p> : null}
+        <ul className="lines">
+          {started.map((l) => (
+            <li key={l.id} className="evidence-row">
+              <div><strong>{l.concept}</strong><p>{l.standing.message}</p>
+                <p className="muted tab-nums">On your own: {l.standing.counts.independent} · With help: {l.standing.counts.assisted} · Solution viewed: {l.standing.counts.reviewed} · Recalled later: {l.standing.counts.recall}</p></div>
+              <span className="label">{l.standing.durable ? "Recalled later without help" : l.standing.level === "independent" ? "Needs a later check" : "Needs more evidence"}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="muted">Reading, study time and XP never count as evidence of understanding.</p>
+      </section>
+      <h2>Python track activity</h2>
+      <ErrorBox error={p.error} retry={p.reload} />
+      {p.loading && !d ? <Skeleton lines={8} /> : null}
       {d ? (
         <>
           <section className="card stats-grid" aria-label="Summary">

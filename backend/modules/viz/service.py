@@ -125,6 +125,8 @@ def find_blender() -> str | None:
 
 
 class VizService:
+    MAX_JOBS = 5
+
     def __init__(self, db: Database, learning, queue, data_dir: Path):
         self.db = db
         self.learning = learning
@@ -341,10 +343,14 @@ class VizService:
             raise VizProblem(409, "not_renderable", "Blender rendering is available for 3D models.")
         if not find_blender():
             raise VizProblem(503, "blender_unavailable", self.capabilities()["blender"]["detail"])
+        if sum(j["status"] in ("queued", "running") for j in self.jobs.values()) >= self.MAX_JOBS:
+            raise VizProblem(429, "busy", f"{self.MAX_JOBS} renders are already waiting. Let one finish or cancel one first.")
         jid = "job_" + uuid.uuid4().hex[:10]
         job = {"id": jid, "viz_id": vid, "status": "queued", "progress": 0.0, "message": "Waiting to start…",
                "quality": quality, "kind": kind}
         self.jobs[jid] = job
+        for old in [k for k, j in self.jobs.items() if j["status"] in ("done", "failed", "cancelled")][:-50]:
+            del self.jobs[old]
         if self.job_queue is None:
             self.job_queue = asyncio.Queue()
         if self.worker is None or self.worker.done():
@@ -396,12 +402,43 @@ class VizService:
                 if waited > 1800:
                     job["status"], job["message"] = "failed", "Timed out waiting for resources."
                     break
-            if job["status"] in ("cancelled", "failed"):
+            if job["status"] == "cancelled":
                 continue
-            try:
-                await self._render(job)
-            except Exception as e:  # never kill the worker
-                job["status"], job["message"] = "failed", f"Render failed: {str(e)[:200]}"
+            if job["status"] != "failed":
+                try:
+                    await self._render(job)
+                except Exception as e:  # never kill the worker
+                    job["status"], job["message"] = "failed", f"Render failed: {str(e)[:200]}"
+            if job["status"] == "failed":
+                self._keep_failed(job)
+
+    # A render that failed is kept until it is retried or dismissed, also over a restart.
+    def _keep_failed(self, job: dict) -> None:
+        self.db.x("INSERT OR REPLACE INTO failed_jobs (id,kind,target,params_json,reason,failed_at) VALUES (?,?,?,?,?,?)",
+                  (job["id"], "render", job["viz_id"], json.dumps({"quality": job["quality"], "kind": job["kind"]}), job["message"][:300], iso(utcnow())))
+        self.db.x("DELETE FROM failed_jobs WHERE id NOT IN (SELECT id FROM failed_jobs ORDER BY failed_at DESC LIMIT 50)")
+
+    def failed_jobs(self) -> list[dict[str, Any]]:
+        return [{"id": r["id"], "viz_id": r["target"], "reason": r["reason"], "failed_at": r["failed_at"], **json.loads(r["params_json"])}
+                for r in self.db.q("SELECT * FROM failed_jobs ORDER BY failed_at DESC")]
+
+    def retry_failed(self, jid: str) -> dict[str, Any]:
+        r = self.db.q1("SELECT * FROM failed_jobs WHERE id=?", (jid,))
+        if not r:
+            raise VizProblem(404, "not_found", "That failed job doesn't exist.")
+        job = self.start_render(r["target"], **json.loads(r["params_json"]))
+        self.db.x("DELETE FROM failed_jobs WHERE id=?", (jid,))
+        return job
+
+    def dismiss_failed(self, jid: str) -> None:
+        self.db.x("DELETE FROM failed_jobs WHERE id=?", (jid,))
+
+    async def close(self) -> None:
+        if self.worker:
+            self.worker.cancel()
+        for p in list(self.procs.values()):
+            if p.returncode is None:
+                p.kill()
 
     async def _render(self, job: dict) -> None:
         exe = find_blender()

@@ -2,16 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Citation, DocumentInfo, DocumentPage, QuizQuestion, Settings } from "../api/contract";
 import { api, errorText, streamChat, type ChatStatusState } from "../api/client";
 import { Markdown } from "../lib/markdown";
-import { speak, stop as stopVoice } from "../lib/voice";
+import { liveSpeech, stop as stopVoice, useSpeaking } from "../lib/voice";
 import { ErrorBox, Spinner } from "../components/Common";
 import { lastSentence, useCompanion } from "../components/Companion";
 import { QuizCard } from "../components/QuizCard";
 import { MicButton } from "../components/MicButton";
-import { Citations, ReadAloud } from "./Chat";
+import { Citations } from "./Chat";
+import { ReadAloud } from "../components/ReadAloud";
 
 const STATUS_TEXT: Record<ChatStatusState, string> = {
   queued: "Waiting for the tutor…",
   loading_model: "Waking up the model (the first answer can take a while)…",
+  retrying: "Trying again with more room…",
   thinking: "Thinking about this page…",
   generating: "Explaining…",
 };
@@ -60,6 +62,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
   const startedRef = useRef(false);
 
   const tts = settings?.tts_enabled === true;
+  const speaking = useSpeaking();
   const page = idx != null && pages ? pages[idx] : null;
 
   useEffect(() => {
@@ -111,6 +114,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
       let answer = "";
       setActivity("thinking");
       let ok = false;
+      const live = tts && autoRead ? liveSpeech(settings, undefined, { hold: true }) : null; // reads it all once the text is complete
       try {
         await streamChat(
           {
@@ -138,6 +142,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
             },
             onToken: (t) => {
               answer += t.text;
+              live?.push(answer);
               setActivity("talking");
               say(lastSentence(answer));
               patchLast((x) => ({ ...x, content: x.content + t.text }));
@@ -155,6 +160,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
           ctrl.signal,
         );
       } catch (e) {
+        stopVoice();
         if (ctrl.signal.aborted) patchLast((x) => ({ ...x, streaming: false, error: "Stopped." }));
         else {
           patchLast((x) => ({ ...x, streaming: false, error: errorText(e) }));
@@ -170,9 +176,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
           setStatus(null);
         }
       }
-      if (ok && !ctrl.signal.aborted && answer.trim() && tts && autoRead) {
-        speak(answer, settings).catch((e) => setErr(errorText(e)));
-      }
+      if (!ctrl.signal.aborted) live?.finish(ok ? answer : undefined).catch((e) => setErr(errorText(e)));
     },
     [doc.id, onSession, patchLast, tts, autoRead, settings, setActivity, say],
   );
@@ -208,6 +212,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
     const rid = requestIdRef.current;
     if (!ctrl || ctrl.signal.aborted) return;
     ctrl.abort();
+    stopVoice();
     if (rid) void api.chatCancel(rid).catch(() => {
       // The stream disconnect also cancels server-side generation.
     });
@@ -286,6 +291,7 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
                 {quizBusy ? "Making a question…" : "Quiz me on this page"}
               </button>
               {streaming ? <button type="button" onClick={cancel}>Stop</button> : null}
+              {speaking ? <button type="button" onClick={stopVoice}>Stop voice</button> : null}
               {last && page && !streaming ? <span className="muted">That was the last page — well done! 🎉</span> : null}
             </div>
             <form className="chat-form" onSubmit={(e) => { e.preventDefault(); followUp(); }}>

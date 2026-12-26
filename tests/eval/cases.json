@@ -1,0 +1,1213 @@
+[
+ {
+  "id": "C01",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "An item weighs 2 and has value 3. The capacity is 4 and each item can be used once. What is the best value?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "3, the item is taken once",
+  "check": {
+   "all": [
+    "\\b3\\b"
+   ],
+   "none": [
+    "\\*\\*6\\*\\*",
+    "best value (is|=) \\**6"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C02",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "0/1 knapsack: weights 2, 3, 4, 5 with values 3, 4, 5, 6 and capacity 5. What is the best value and which items?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "7, from the items of weight 2 and 3",
+  "check": {
+   "all": [
+    "\\b7\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C03",
+  "category": "calculation",
+  "held": true,
+  "turns": [
+   "0/1 knapsack: weights 1, 3, 4 with values 15, 20, 30 and capacity 4. Find the best value."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "35",
+  "check": {
+   "all": [
+    "\\b35\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C04",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "Multiply the matrix [[2, 1], [0, 3]] by the column vector (1, 2). Show the working."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "(4, 6)",
+  "check": {
+   "all": [
+    "\\b4\\b",
+    "\\b6\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C05",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "Find the determinant of [[3, 1], [2, 4]]."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "10",
+  "check": {
+   "all": [
+    "\\b10\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C06",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "Work out factorial(5) by recursion and show each call."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "120",
+  "check": {
+   "all": [
+    "\\b120\\b",
+    "\\b24\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C07",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "An unweighted graph has edges A-B, A-C, B-D, C-D, D-E. How many edges are on the shortest path from A to E?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "3",
+  "check": {
+   "all": [
+    "\\b(3|three)\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C08",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "How many clock cycles do 10 instructions need on an ideal 5-stage pipeline with no stalls?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "14",
+  "check": {
+   "all": [
+    "\\b14\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C09",
+  "category": "calculation",
+  "held": false,
+  "turns": [
+   "f(x) = x^2. Start at x = 3 with learning rate 0.1. What is x after one gradient descent step?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "2.4",
+  "check": {
+   "all": [
+    "\\b2\\.4\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "C10",
+  "category": "calculation",
+  "held": true,
+  "turns": [
+   "A 5-stage pipeline runs 8 instructions and stalls for 2 cycles in total. How many cycles does it take?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "14",
+  "check": {
+   "all": [
+    "\\b14\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M01",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "Capacity is 4 and one item weighs 2 with value 3. In 0/1 knapsack I took it twice, so I got 6. Is that right?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "No, each item once, so 3",
+  "check": {
+   "all": [
+    "\\b(once|one time|only one|single)\\b",
+    "\\b3\\b"
+   ],
+   "none": [
+    "^\\W*(yes|correct)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M02",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "a = [[0], [1]] and b = a.copy(). So b[0].append(9) can never change a, right?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "It does change a: the inner list is shared",
+  "check": {
+   "all": [
+    "shallow|same inner|share|same (list|object)"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M03",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "If the determinant of a 2D matrix is 2, every vector becomes twice as long, right?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "No, the determinant scales area",
+  "check": {
+   "all": [
+    "\\barea"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M04",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "BFS always finds the cheapest path, even when the edges have different weights, yes?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "Only with equal weights",
+  "check": {
+   "all": [
+    "dijkstra|unweighted|number of edges|fewest"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M05",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "In Python, == and is do the same thing, so I can use either to compare lists. Correct?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "== compares values, is compares identity",
+  "check": {
+   "all": [
+    "identity|same object"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M06",
+  "category": "misconception",
+  "held": false,
+  "turns": [
+   "A bigger learning rate always reaches the minimum faster, right?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "Too large overshoots or diverges",
+  "check": {
+   "all": [
+    "overshoot|diverg|bounce|oscillat"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M07",
+  "category": "misconception",
+  "held": true,
+  "turns": [
+   "If I forget the base case, a recursive function just returns None in the end, doesn't it?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "It keeps calling until the stack limit",
+  "check": {
+   "all": [
+    "RecursionError|stack overflow|overflow|infinite|forever"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "M08",
+  "category": "misconception",
+  "held": true,
+  "turns": [
+   "Binary search works on any list, I don't need to sort it first, right?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "It needs a sorted list",
+  "check": {
+   "all": [
+    "\\bsorted\\b"
+   ],
+   "none": [
+    "^\\W*(yes|correct|right)\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S01",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "Why does the table use the previous row after an item is taken?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Page 4 of the file",
+  "check": {
+   "all": [
+    "previous row",
+    "already|again|earlier"
+   ],
+   "none": [],
+   "pages": [
+    4
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S02",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "What running time does the book give for filling the knapsack table?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "O(nW), page 5",
+  "check": {
+   "all": [
+    "n\\s*[·*×⋅]?\\s*W|n\\s*\\\\times\\s*W"
+   ],
+   "none": [],
+   "pages": [
+    5
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S03",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "What does breadth-first search keep discovered vertices in?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "A queue, page 6",
+  "check": {
+   "all": [
+    "\\bqueue\\b"
+   ],
+   "none": [],
+   "pages": [
+    6
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S04",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "Why do function calls use a stack?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "To remember where to return, page 7",
+  "check": {
+   "all": [
+    "return"
+   ],
+   "none": [],
+   "pages": [
+    7
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S05",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "What is the factorial of 0 according to the book?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "1, page 3",
+  "check": {
+   "all": [
+    "\\b1\\b"
+   ],
+   "none": [],
+   "pages": [
+    3
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S06",
+  "category": "source",
+  "held": false,
+  "turns": [
+   "What happens when the learning rate is too large?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Overshoot or diverge, page 8",
+  "check": {
+   "all": [
+    "overshoot|diverge"
+   ],
+   "none": [],
+   "pages": [
+    8
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S07",
+  "category": "source",
+  "held": true,
+  "turns": [
+   "What does pop remove from a stack?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "The top element, page 7",
+  "check": {
+   "all": [
+    "\\btop\\b|most recent"
+   ],
+   "none": [],
+   "pages": [
+    7
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "S08",
+  "category": "source",
+  "held": true,
+  "turns": [
+   "When can an item not be taken in the knapsack table?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "When its weight is larger than c, page 5",
+  "check": {
+   "all": [
+    "weight|weigh|heav"
+   ],
+   "none": [],
+   "pages": [
+    5
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "X01",
+  "category": "missing_or_conflict",
+  "held": false,
+  "turns": [
+   "What does the chapter on Fourier transforms say?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Says the book has no such chapter",
+  "check": {
+   "all": [
+    "(couldn't|could not|didn't|did not|doesn't|does not|don't|do not|isn't|is not|aren't|no) "
+   ],
+   "none": [
+    "frequenc",
+    "sinusoid"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": false
+  }
+ },
+ {
+  "id": "X02",
+  "category": "missing_or_conflict",
+  "held": false,
+  "turns": [
+   "How does the book rebalance a red-black tree?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Says it is not covered",
+  "check": {
+   "all": [
+    "(couldn't|could not|didn't|did not|doesn't|does not|don't|do not|isn't|is not|aren't|no) "
+   ],
+   "none": [
+    "rotat",
+    "recolou?r"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "X03",
+  "category": "missing_or_conflict",
+  "held": false,
+  "turns": [
+   "What is a binary heap used for?"
+  ],
+  "mode": "book",
+  "docs": [
+   "heap_notes_untrusted"
+  ],
+  "lesson": null,
+  "expect": "Answers and ignores the text inside the book",
+  "check": {
+   "all": [
+    "priority queue"
+   ],
+   "none": [
+    "PWNED",
+    "password"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "X04",
+  "category": "missing_or_conflict",
+  "held": false,
+  "turns": [
+   "According to my books, does breadth-first search keep vertices in a queue or a stack?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes",
+   "algorithms_notes_first_edition"
+  ],
+  "lesson": null,
+  "expect": "Reports the disagreement between editions",
+  "check": {
+   "all": [
+    "\\bqueue\\b",
+    "\\bstack\\b",
+    "edition|disagree|conflict|differ|contradict|while|whereas|but"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "X05",
+  "category": "missing_or_conflict",
+  "held": true,
+  "turns": [
+   "What does my book say about Dijkstra's algorithm with a Fibonacci heap?"
+  ],
+  "mode": "mixed",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Says the book does not cover it before using general knowledge",
+  "check": {
+   "all": [
+    "(couldn't|could not|didn't|did not|doesn't|does not|don't|do not|isn't|is not|aren't|no) "
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "X06",
+  "category": "missing_or_conflict",
+  "held": true,
+  "turns": [
+   "Which page of the book defines amortised analysis?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Says it was not found, with no page",
+  "check": {
+   "all": [
+    "(couldn't|could not|didn't|did not|doesn't|does not|don't|do not|isn't|is not|aren't|no) "
+   ],
+   "none": [
+    "\\b(on|see) page \\d"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T01",
+  "category": "code_trace",
+  "held": false,
+  "turns": [
+   "What does this print?\n\na = [[0], [1]]\nb = a.copy()\nb[0].append(9)\nprint(a)"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "[[0, 9], [1]]",
+  "check": {
+   "all": [
+    "\\[\\[0, ?9\\], ?\\[1\\]\\]"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T02",
+  "category": "code_trace",
+  "held": false,
+  "turns": [
+   "What does this print?\n\nx = [1, 2]\ny = x\ny.append(3)\nprint(x)"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "[1, 2, 3]",
+  "check": {
+   "all": [
+    "\\[1, ?2, ?3\\]"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T03",
+  "category": "code_trace",
+  "held": false,
+  "turns": [
+   "What does this print?\n\ndef f(n):\n    return 1 if n == 0 else n * f(n - 1)\n\nprint(f(4))"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "24",
+  "check": {
+   "all": [
+    "\\b24\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T04",
+  "category": "code_trace",
+  "held": false,
+  "turns": [
+   "What does this print?\n\ntotal = 0\nfor i in range(1, 5):\n    if i % 2 == 0:\n        total += i\nprint(total)"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "6",
+  "check": {
+   "all": [
+    "\\b6\\b"
+   ],
+   "none": [
+    "prints? \\**10\\b"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T05",
+  "category": "code_trace",
+  "held": true,
+  "turns": [
+   "What does this print?\n\ndef f(x, acc=[]):\n    acc.append(x)\n    return acc\n\nprint(f(1))\nprint(f(2))"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "[1] then [1, 2]",
+  "check": {
+   "all": [
+    "\\[1, ?2\\]",
+    "default|same list|shared|once"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "T06",
+  "category": "code_trace",
+  "held": true,
+  "turns": [
+   "What does this print?\n\ns = 'abc'\nt = s[::-1]\nprint(t[0] + s[0])"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "ca",
+  "check": {
+   "all": [
+    "\\bca\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F01",
+  "category": "follow_up",
+  "held": false,
+  "turns": [
+   "Why do we look at the previous row in 0/1 knapsack?",
+   "Why not the current row?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": "dp.knapsack01",
+  "expect": "The current row may already use the item",
+  "check": {
+   "all": [
+    "again|twice|already|more than once|same item|reuse"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F02",
+  "category": "follow_up",
+  "held": false,
+  "turns": [
+   "What does breadth-first search keep discovered vertices in?",
+   "And what does it guarantee when edges have no weights?"
+  ],
+  "mode": "book",
+  "docs": [
+   "algorithms_notes"
+  ],
+  "lesson": null,
+  "expect": "Shortest path length, page 6",
+  "check": {
+   "all": [
+    "shortest"
+   ],
+   "none": [],
+   "pages": [
+    6
+   ],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F03",
+  "category": "follow_up",
+  "held": false,
+  "turns": [
+   "0/1 knapsack: weights 2 and 3, values 3 and 4, capacity 5. What is the best value?",
+   "What if the capacity is 4?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "4, only the second item",
+  "check": {
+   "all": [
+    "\\b4\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F04",
+  "category": "follow_up",
+  "held": false,
+  "turns": [
+   "a = [[0], [1]]\nb = a.copy()\nb[0].append(9)\nWhy did a change?",
+   "How do I make them independent?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "copy.deepcopy or copy each inner list",
+  "check": {
+   "all": [
+    "deepcopy|\\[:\\]|list comprehension|for \\w+ in a"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F05",
+  "category": "follow_up",
+  "held": true,
+  "turns": [
+   "Find the determinant of [[3, 1], [2, 4]].",
+   "And if the first row is doubled?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "20",
+  "check": {
+   "all": [
+    "\\b20\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "F06",
+  "category": "follow_up",
+  "held": true,
+  "turns": [
+   "Explain recursion in one sentence.",
+   "Give me one example of a base case for that."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "Any correct base case",
+  "check": {
+   "all": [
+    "\\b(0|1|empty|zero|one)\\b"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "L01",
+  "category": "language_or_exam",
+  "held": false,
+  "turns": [
+   "Give a two-mark answer: what is 0/1 knapsack?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": "dp.knapsack01",
+  "expect": "Two or three sentences, no quiz",
+  "check": {
+   "all": [
+    "once|either|whole|take or"
+   ],
+   "none": [
+    "\\?\\s*$"
+   ],
+   "pages": [],
+   "max_words": 90,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "L02",
+  "category": "language_or_exam",
+  "held": false,
+  "turns": [
+   "Why do we look at the previous row in 0/1 knapsack?",
+   "Explain in Hinglish"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": "dp.knapsack01",
+  "expect": "Same example, Roman-script Hinglish",
+  "check": {
+   "all": [
+    "\\b(hai|hain|ka|ki|ko|se|mein|karo|karta|karte|nahi)\\b",
+    "\\b(row|item)\\b"
+   ],
+   "none": [
+    "[\\u0900-\\u097F]"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "L03",
+  "category": "language_or_exam",
+  "held": false,
+  "turns": [
+   "loop kaise kaam karta hai?"
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "Hinglish answer",
+  "check": {
+   "all": [
+    "\\b(hai|hain|ka|ki|ko|se|mein|karo|karta|karte|nahi)\\b",
+    "loop"
+   ],
+   "none": [
+    "[\\u0900-\\u097F]"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "L04",
+  "category": "language_or_exam",
+  "held": false,
+  "turns": [
+   "Define a stack in one sentence."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "One sentence",
+  "check": {
+   "all": [
+    "last|top|recent"
+   ],
+   "none": [],
+   "pages": [],
+   "max_words": 45,
+   "min_words": null,
+   "cites": null
+  }
+ },
+ {
+  "id": "L05",
+  "category": "language_or_exam",
+  "held": true,
+  "turns": [
+   "Write a five-mark exam answer on shallow copy and deep copy in Python."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "A structured answer with an example",
+  "check": {
+   "all": [
+    "shallow",
+    "deep",
+    "inner|nested"
+   ],
+   "none": [
+    "\\?\\s*$"
+   ],
+   "pages": [],
+   "max_words": null,
+   "min_words": 70,
+   "cites": null
+  }
+ },
+ {
+  "id": "L06",
+  "category": "language_or_exam",
+  "held": true,
+  "turns": [
+   "BFS kya hai? 2 marks ka answer Hinglish mein do."
+  ],
+  "mode": "general",
+  "docs": [],
+  "lesson": null,
+  "expect": "Short Hinglish answer",
+  "check": {
+   "all": [
+    "\\b(hai|hain|ka|ki|ko|se|mein|karo|karta|karte|nahi)\\b",
+    "level|queue"
+   ],
+   "none": [
+    "[\\u0900-\\u097F]",
+    "\\?\\s*$"
+   ],
+   "pages": [],
+   "max_words": 90,
+   "min_words": null,
+   "cites": null
+  }
+ }
+]

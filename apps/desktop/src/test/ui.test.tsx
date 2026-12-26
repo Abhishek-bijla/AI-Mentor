@@ -30,7 +30,7 @@ describe("Banners", () => {
   });
   it("shows the fixture banner only in fixture mode", () => {
     const { rerender } = render(<Banners health={health("fixture", true)} error={null} />);
-    expect(screen.getByTestId("fixture-banner").textContent).toBe("FIXTURE MODE — responses come from a deterministic test model, not GPT-OSS.");
+    expect(screen.getByTestId("fixture-banner").textContent).toBe("Test mode: tutor replies are placeholders, not from the real model.");
     rerender(<Banners health={health("ollama", true)} error={null} />);
     expect(screen.queryByTestId("fixture-banner")).toBeNull();
   });

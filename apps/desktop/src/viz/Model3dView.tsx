@@ -3,6 +3,7 @@
  * downloaded when a 3D visualization opens. Everything is built from primitives and a procedural
  * studio environment (RoomEnvironment); no external assets, HDRs or textures are fetched.
  */
+import { isDark } from "../lib/theme";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -200,7 +201,7 @@ export default function Model3dView({ viz, frameIndex, getPosition, playing = fa
     onCanvas?.(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const dark = !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    const dark = isDark();
     const bg = gradientBackground(dark);
     scene.background = bg;
     if (bg instanceof THREE.Texture) disposables.push(bg);

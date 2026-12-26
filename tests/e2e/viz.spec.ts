@@ -40,6 +40,7 @@ test("visualize: prompt → computed animation → play/step → params → save
 
 test("mistake → visual trace", async ({ page }) => {
   await page.goto("/");
+  await page.getByTestId("nav-skills").click();
   await page.getByTestId("skill-py.basics").click();
   const ex = page.getByRole("article", { name: "Seconds to minutes" });
   await ex.getByTestId("answer-input").fill("def to_minutes(seconds):\n    return str(seconds // 60)\n");

@@ -1,12 +1,20 @@
 /**
- * Tiny safe markdown renderer. Produces React elements only (React escapes all text),
+ * Tiny safe markdown renderer. Produces React elements (React escapes all text) and KaTeX MathML,
  * so no raw HTML from content can ever reach the DOM. Links are rendered as plain text.
  * Supported: headings, paragraphs, bold, italic (asterisk or underscore), `inline code`,
- * fenced code blocks, unordered and ordered lists.
+ * fenced code blocks, unordered and ordered lists, tables, rules and formulas (KaTeX, see mathText).
  */
 import type { ReactNode } from "react";
+import { MathText } from "./mathText";
 
-const INLINE_RE = /(`[^`]+`)|(\*\*(?=\S)[\s\S]*?\S\*\*)|(\*(?=\S)[^*]*?\S\*|\*\S\*)|(_(?=\S)[^_]*?\S_|_\S_)|(\[([^\]]+)\]\(([^)\s]*)\))/;
+const INLINE_RE = new RegExp([
+  /(?<code>`[^`]+`)/,
+  /\\\[(?<block>[\s\S]+?)\\\]/, /\$\$(?<block2>[\s\S]+?)\$\$/, /\\\((?<math>[\s\S]+?)\\\)/,
+  /\$(?<math2>[^\s$](?:[^$\n]*[^\s$])?)\$(?!\w)/, // not "$5 and $6"
+  /(?<strong>\*\*(?=\S)[\s\S]*?\S\*\*)/,
+  /(?<em>\*(?=\S)[^*]*?\S\*|\*\S\*|_(?=\S)[^_]*?\S_|_\S_)/,
+  /\[(?<label>[^\]]+)\]\((?<href>[^)\s]*)\)/,
+].map((r) => r.source).join("|"));
 
 export function renderInline(text: string, key = "i"): ReactNode[] {
   const out: ReactNode[] = [];
@@ -20,29 +28,34 @@ export function renderInline(text: string, key = "i"): ReactNode[] {
     }
     if (m.index > 0) out.push(rest.slice(0, m.index));
     const k = `${key}.${n++}`;
-    const tok = m[0];
-    if (m[1]) out.push(<code key={k}>{tok.slice(1, -1)}</code>);
-    else if (m[2]) out.push(<strong key={k}>{renderInline(tok.slice(2, -2), k)}</strong>);
-    else if (m[3] || m[4]) out.push(<em key={k}>{renderInline(tok.slice(1, -1), k)}</em>);
-    else if (m[5]) {
-      // Link: plain text only, never an anchor (offline app).
-      const label = m[6];
-      const href = m[7];
-      out.push(<span key={k} className="md-link-text">{renderInline(label, k)}{href ? ` (${href})` : ""}</span>);
-    }
-    rest = rest.slice(m.index + tok.length);
+    const g = m.groups!;
+    const block = g.block ?? g.block2;
+    const math = block ?? g.math ?? g.math2;
+    if (g.code) out.push(<code key={k}>{g.code.slice(1, -1)}</code>);
+    else if (math) out.push(<MathText key={k} tex={math.trim()} display={block != null} />);
+    else if (g.strong) out.push(<strong key={k}>{renderInline(g.strong.slice(2, -2), k)}</strong>);
+    else if (g.em) out.push(<em key={k}>{renderInline(g.em.slice(1, -1), k)}</em>);
+    // Link: plain text only, never an anchor (offline app).
+    else out.push(<span key={k} className="md-link-text">{renderInline(g.label, k)}{g.href ? ` (${g.href})` : ""}</span>);
+    rest = rest.slice(m.index + m[0].length);
   }
   return out;
 }
+
+/** Cells of a table row. A | inside `code` or written as \| belongs to the cell. */
+const cells = (line: string) => (line.trim().replace(/^\||(?<!\\)\|$/g, "").match(/(?:`[^`]*`|\\\||[^|])+|(?<=\|)(?=\|)/g) ?? []).map((c) => c.trim().replace(/\\\|/g, "|"));
 
 type Block =
   | { t: "h"; level: number; text: string }
   | { t: "p"; text: string }
   | { t: "code"; lang: string; text: string }
-  | { t: "ul" | "ol"; items: string[] };
+  | { t: "ul" | "ol"; items: string[] }
+  | { t: "table"; head: string[]; rows: string[][] }
+  | { t: "hr" };
 
 export function parseBlocks(src: string): Block[] {
-  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  // "\[\[2, 0\], \[0, 1\]\]" is a list of lists with escaped brackets, not a formula.
+  const lines = src.replace(/\r\n?/g, "\n").replace(/\\\[[ \t]*\\\[[^\n]*?\\\][ \t]*\\\]/g, (m) => m.replace(/\\([[\]])/g, "$1")).split("\n");
   const blocks: Block[] = [];
   let para: string[] = [];
   const flushPara = () => {
@@ -58,6 +71,31 @@ export function parseBlocks(src: string): Block[] {
       i++;
       while (i < lines.length && !new RegExp("^\\s*" + fence[1] + "\\s*$").test(lines[i])) body.push(lines[i++]);
       blocks.push({ t: "code", lang: fence[2], text: body.join("\n") });
+      continue;
+    }
+    const open = /^\s*(\\\[|\$\$)/.exec(line);
+    if (open) { // a formula over several lines: its "+" and "-" lines are not list items
+      const close = open[1] === "$$" ? "$$" : "\\]";
+      let all = line.trim();
+      while (all.indexOf(close, 2) < 0 && i + 1 < lines.length && lines[i + 1].trim()) all += "\n" + lines[++i].trim();
+      const last = blocks[blocks.length - 1];
+      if (para.length) para.push(all);
+      else if (/^\s{2,}/.test(line) && last && (last.t === "ul" || last.t === "ol")) last.items[last.items.length - 1] += " " + all;
+      else para.push(all);
+      continue;
+    }
+    if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] ?? "") && (lines[i + 1] ?? "").includes("|")) {
+      flushPara();
+      const head = cells(line);
+      const rows: string[][] = [];
+      i++;
+      while (i + 1 < lines.length && lines[i + 1].includes("|")) rows.push(cells(lines[++i]));
+      blocks.push({ t: "table", head, rows });
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flushPara();
+      blocks.push({ t: "hr" });
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -111,6 +149,17 @@ export function Markdown({ text, className }: { text: string; className?: string
               <pre key={k} className="code-block">
                 <code data-lang={b.lang || undefined}>{b.text}</code>
               </pre>
+            );
+          case "hr":
+            return <hr key={k} />;
+          case "table":
+            return (
+              <div key={k} className="md-table" tabIndex={0} role="group" aria-label="Table">
+                <table>
+                  <thead><tr>{b.head.map((c, j) => <th key={j} scope="col">{renderInline(c, `${k}.h${j}`)}</th>)}</tr></thead>
+                  <tbody>{b.rows.map((row, j) => <tr key={j}>{b.head.map((_, x) => <td key={x}>{renderInline(row[x] ?? "", `${k}.${j}.${x}`)}</td>)}</tr>)}</tbody>
+                </table>
+              </div>
             );
           case "ul":
             return <ul key={k}>{b.items.map((it, j) => <li key={j}>{renderInline(it, `${k}.${j}`)}</li>)}</ul>;

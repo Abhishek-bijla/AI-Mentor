@@ -3,6 +3,7 @@
  * W×H logical canvas. Drawing on <canvas> (not SVG) lets the player record any engine with MediaRecorder.
  * Positions may be fractional (frame + progress) for smooth tweening; see ./tween.ts.
  */
+import { isDark } from "../lib/theme";
 import type {
   ArrayFrame, CpuFrame, GraphFrame, NeuralFrame, PhysicsFrame, PlotFrame, TraceFrame, Visualization,
 } from "../api/contract";
@@ -30,7 +31,7 @@ export const DARK: Theme = {
 };
 export function currentTheme(): Theme {
   try {
-    return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? DARK : LIGHT;
+    return typeof window !== "undefined" && isDark() ? DARK : LIGHT;
   } catch {
     return LIGHT;
   }

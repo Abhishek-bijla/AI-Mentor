@@ -16,5 +16,12 @@ if __name__ == "__main__":
     cfg = Config()
     app = create_app(cfg)
     print(f"MentorOS on http://127.0.0.1:{cfg.port}  (LLM mode: {cfg.llm_mode}, model: {cfg.model})", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=cfg.port, log_level=os.environ.get("MENTOROS_LOG", "warning"),
-                access_log=False)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=cfg.port, log_level=os.environ.get("MENTOROS_LOG", "warning"), access_log=False,
+                                           timeout_graceful_shutdown=8, limit_concurrency=200))
+
+    def stop() -> None:
+        app.state.queue.cancel_all()  # open answers end by themselves, so the server doesn't have to wait for them
+        server.should_exit = True
+
+    app.state.stop_server = stop
+    server.run()

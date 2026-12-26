@@ -10,9 +10,11 @@ Versions are the pinned ones; licences come from each package's own metadata (ch
 | starlette | 1.11.2 | BSD-3-Clause |
 | uvicorn | 0.58.0 | BSD-3-Clause |
 | httpx | 0.28.1 | BSD-3-Clause |
+| opentelemetry-api, -sdk | 1.46.2 | Apache-2.0 |
+| opentelemetry-semantic-conventions | 0.67b2 | Apache-2.0 |
 | pydantic | 2.11.7 | MIT |
 | python-multipart | 0.0.37 | Apache-2.0 |
-| pypdf | 6.21.4 | BSD-3-Clause |
+| pypdf | 7.2.0 | BSD-3-Clause |
 
 ## Optional speech-to-text (`backend/requirements-voice.txt`)
 | Package | Version | Licence |
@@ -28,6 +30,7 @@ Versions are the pinned ones; licences come from each package's own metadata (ch
 |---|---|---|
 | react | 18.3.1 | MIT |
 | react-dom | 18.3.1 | MIT |
+| katex | 0.19.1 | MIT |
 | three | 0.187.0 | MIT |
 | @pixiv/three-vrm | 3.6.1 | MIT |
 | @fontsource/atkinson-hyperlegible | 5.3.1 | OFL-1.1 (font bundled locally) |

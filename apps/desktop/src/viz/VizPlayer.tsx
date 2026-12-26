@@ -198,7 +198,7 @@ function BlenderPanel({ viz, onRender }: { viz: Visualization; onRender: (r: Viz
         </>
       ) : null}
       <ErrorBox error={err} />
-      {media?.kind === "png" ? <img className="viz-render" src={media.url} alt={`Blender render of ${viz.title}`} /> : null}
+      {media?.kind === "png" ? <img loading="lazy" decoding="async" className="viz-render" src={media.url} alt={`Blender render of ${viz.title}`} /> : null}
       {media?.kind === "mp4" ? <video className="viz-render" src={media.url} controls aria-label={`Blender video of ${viz.title}`} /> : null}
     </section>
   );

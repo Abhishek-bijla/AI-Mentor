@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -13,6 +14,8 @@ from threading import Lock
 from typing import Any, BinaryIO
 
 from app.db import Database, iso, utcnow
+from modules.rag import pages as provenance
+from modules.tutor.pipeline import content_terms
 
 ALLOWED = {".pdf", ".txt", ".md"}
 MAX_PDF_READ_BYTES = 64 * 1024 * 1024
@@ -28,6 +31,19 @@ class LibraryError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+def check_signature(ext: str, data: BinaryIO) -> None:
+    """The first bytes must fit the file name, so a renamed program or archive is refused before anything reads it."""
+    data.seek(0)
+    head = data.read(65536)
+    if ext == ".pdf":
+        if b"%PDF-" not in head[:1024]:
+            raise LibraryError(415, "wrong_type", "This file is named .pdf but isn't a PDF.")
+    elif head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise LibraryError(415, "wrong_encoding", "This text file is saved as UTF-16. Save it as UTF-8 and import it again.")
+    elif b"\x00" in head or head.startswith((b"%PDF-", b"PK\x03\x04", b"MZ")):
+        raise LibraryError(415, "wrong_type", f"This file is named {ext} but isn't plain text.")
 
 
 class PdfInput:
@@ -50,7 +66,8 @@ class PdfInput:
         return self.stream.read(count)
 
 
-def extract_pages(filename: str, data: BinaryIO, size: int) -> tuple[list[str], str | None]:
+def extract_pages(filename: str, data: BinaryIO, size: int, labels: list[str] | None = None) -> tuple[list[str], str | None]:
+    """Page texts and an optional warning. PDF page labels are appended to `labels` when the caller passes a list."""
     ext = Path(filename).suffix.lower()
     if ext == ".pdf":
         try:
@@ -78,6 +95,8 @@ def extract_pages(filename: str, data: BinaryIO, size: int) -> tuple[list[str], 
                 if total > MAX_TOTAL_CHARS:
                     raise LibraryError(413, "too_much_text", "This document has too much text to import.")
                 pages.append(t)
+            if labels is not None:
+                labels.extend(provenance.pdf_labels(reader) or [])
             return pages, None
         except LibraryError:
             raise
@@ -106,31 +125,43 @@ def extract_pages(filename: str, data: BinaryIO, size: int) -> tuple[list[str], 
     return pages or [""], warning
 
 
-def chunk_page(text: str) -> list[str]:
+def tidy(text: str) -> str:
+    """The stored form of a page. Chunk offsets index into this string."""
     text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def chunk_spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, stop, text) windows over a tidied page. A heading always starts a new window, so a definition keeps its
+    heading and a passage never mixes two sections."""
+    text = tidy(text)
     if not text:
         return []
-    chunks, start = [], 0
-    while start < len(text):
-        end = min(len(text), start + CHUNK_CHARS)
-        if end < len(text):
-            cut = max(text.rfind(". ", start, end), text.rfind("\n", start, end))
-            if cut > start + CHUNK_CHARS // 2:
-                end = cut + 1
-        chunks.append(text[start:end].strip())
-        if end >= len(text):
-            break
-        start = max(end - OVERLAP, start + 1)
-    return [c for c in chunks if c]
+    starts = [0]
+    for m in re.finditer(r"^(?:#{1,4} .+|(?:chapter|unit|section) [\dA-Z].*|\d{1,2}(?:\.\d{1,2})+ [A-Z].*)$", text, re.M | re.I):
+        if m.start() - starts[-1] > 120:
+            starts.append(m.start())
+    out = []
+    for lo, hi in zip(starts, starts[1:] + [len(text)]):
+        start = lo
+        while start < hi:
+            end = min(hi, start + CHUNK_CHARS)
+            if end < hi:
+                cut = max(text.rfind(". ", start, end), text.rfind("\n", start, end))
+                if cut > start + CHUNK_CHARS // 2:
+                    end = cut + 1
+            body = text[start:end]
+            lead = len(body) - len(body.lstrip())
+            if body.strip():
+                out.append((start + lead, start + lead + len(body.strip()), body.strip()))
+            if end >= hi:
+                break
+            start = max(end - OVERLAP, start + 1)
+    return out
 
 
-def _fts_query(q: str) -> str:
-    words = re.findall(r"[\w]+", q.lower())
-    stop = {"the", "a", "an", "of", "to", "and", "or", "in", "is", "what", "how", "why", "does", "do", "explain",
-            "me", "my", "it", "this", "that", "for", "on", "with", "using", "documents", "please", "simply", "cite"}
-    terms = [w for w in words if w not in stop and len(w) > 1][:12]
-    return " OR ".join(f'"{t}"' for t in terms)
+def chunk_page(text: str) -> list[str]:
+    return [t for _, _, t in chunk_spans(text)]
 
 
 class Library:
@@ -160,21 +191,59 @@ class Library:
         if size == 0:
             raise LibraryError(422, "empty_file", "The file is empty.")
 
+        check_signature(ext, data)
+        room = shutil.disk_usage(self.dir).free
+        if room < size + 300_000_000:  # the copy, its index, and space for the next backup
+            raise LibraryError(507, "disk_full", f"There isn't enough free disk space. Free up at least {(size + 300_000_000 - room) // 1_000_000 + 1} MB and try again.")
+
         data.seek(0)
         # The multipart upload is seekable and spills to disk. Hash it in bounded reads.
         doc_id = hashlib.file_digest(data, "sha256").hexdigest()[:16]
         existing = self.db.q1("SELECT * FROM documents WHERE id=?", (doc_id,))
-        if existing:
+        known = existing and self.db.q1("SELECT 1 FROM document_info WHERE document_id=?", (doc_id,))
+        if existing and known:
             return self.info(existing)
 
         data.seek(0)
-        pages, warning = extract_pages(safe, data, size)
-        rows = []
+        labels: list[str] = []
+        pages, warning = extract_pages(safe, data, size, labels)
+        details = provenance.describe(pages, labels)
+        data.seek(0)
+        full_hash = hashlib.file_digest(data, "sha256").hexdigest()
+        rows, spans, heads = [], [], {}
         for page, text in enumerate(pages, start=1):
-            for idx, chunk in enumerate(chunk_page(text)):
-                rows.append((f"{doc_id}:{page}:{idx}", doc_id, page, idx, chunk))
+            for idx, (start, stop, chunk) in enumerate(chunk_spans(text)):
+                cid = f"{doc_id}:{page}:{idx}"
+                rows.append((cid, doc_id, page, idx, chunk))
+                spans.append((cid, start, stop))
+                heads[cid] = details[page - 1].heading or ""
+        blank = [i for i, d in enumerate(details, start=1) if d.quality == "empty"]
+        poor = [i for i, d in enumerate(details, start=1) if d.quality == "poor"]
         if not rows and not warning:
             warning = "No extractable text (scanned PDF? OCR is not supported yet)."
+        elif safe.lower().endswith(".pdf") and len(blank) > max(2, len(pages) // 10):
+            warning = f"{len(blank)} of {len(pages)} pages have no readable text (likely scans). The tutor can't use those pages."
+        if poor and rows:
+            warning = " ".join(filter(None, [warning, f"Text on {len(poor)} page(s) looks garbled, so check it against the original: "
+                                             + ", ".join(map(str, poor[:8])) + ("…" if len(poor) > 8 else "")]))
+        page_rows = [(doc_id, i, d.printed, d.heading, d.quality) for i, d in enumerate(details, start=1)]
+        info_row = (doc_id, full_hash, provenance.edition(pages))
+
+        def index(c) -> None:
+            c.executemany("INSERT INTO chunks (id,document_id,page,idx,text) VALUES (?,?,?,?,?)", rows)
+            # The heading is searchable with every passage below it, but the stored passage stays exactly as printed.
+            c.executemany("INSERT INTO chunks_fts (text, chunk_id) VALUES (?,?)",
+                          ((f"{heads[r[0]]}\n{r[4]}" if heads[r[0]] not in r[4] else r[4], r[0]) for r in rows))
+            c.executemany("INSERT INTO chunk_offsets VALUES (?,?,?)", spans)
+            c.executemany("INSERT INTO document_pages VALUES (?,?,?,?,?)", page_rows)
+            c.execute("INSERT INTO document_info VALUES (?,?,?)", info_row)
+
+        if existing:  # imported by an older version: rebuild its index with page details, same identity and history
+            with self._storage_lock, self.db.tx() as c:
+                self._drop_index(c, doc_id)
+                index(c)
+                c.execute("UPDATE documents SET chunks=?, warning=? WHERE id=?", (len(rows), warning, doc_id))
+            return self.info(self.db.q1("SELECT * FROM documents WHERE id=?", (doc_id,)))
         title = Path(safe).stem.replace("_", " ").strip() or safe
         stored = self.dir / f"{doc_id}{ext}"
 
@@ -197,9 +266,7 @@ class Library:
                         c.execute("INSERT INTO documents (id,title,filename,pages,chunks,bytes,stored_path,warning,created_at) "
                                   "VALUES (?,?,?,?,?,?,?,?,?)",
                                   (doc_id, title, safe, len(pages), len(rows), size, str(stored), warning, iso(utcnow())))
-                        c.executemany("INSERT INTO chunks (id,document_id,page,idx,text) VALUES (?,?,?,?,?)", rows)
-                        c.executemany("INSERT INTO chunks_fts (text, chunk_id) VALUES (?,?)",
-                                      ((row[4], row[0]) for row in rows))
+                        index(c)
                         result = self.info(c.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone())
                 except BaseException:
                     if moved:
@@ -207,14 +274,34 @@ class Library:
                     raise
         return result
 
+    @staticmethod
+    def _drop_index(c, doc_id: str) -> None:
+        c.execute("DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id=?)", (doc_id,))
+        for t in ("chunks", "document_pages", "document_info"):  # chunk_offsets follow their chunk
+            c.execute(f"DELETE FROM {t} WHERE document_id=?", (doc_id,))
+
+    def older_versions(self, doc_id: str) -> list[dict[str, Any]]:
+        """Other documents that look like the same book, so the learner can replace one instead of mixing them."""
+        docs = {d["id"]: d for d in self.list()}
+        me = docs.get(doc_id)
+        return [{"id": d["id"], "title": d["title"]} for d in docs.values() if me and d["id"] != doc_id
+                and (d["filename"].lower() == me["filename"].lower() or provenance.same_book(d["title"], me["title"]))]
+
+    def original(self, doc_id: str) -> Path:
+        r = self.db.q1("SELECT filename FROM documents WHERE id=?", (doc_id,))
+        ext = Path(r["filename"]).suffix.lower() if r else ""
+        p = self.dir / f"{doc_id}{ext}"
+        if not r or ext not in ALLOWED or not re.fullmatch(r"[0-9a-f]{16}", doc_id) or not p.is_file():
+            raise LibraryError(404, "not_found", "The original file isn't available.")
+        return p
+
     def delete(self, doc_id: str) -> None:
         with self._storage_lock:
             r = self.db.q1("SELECT * FROM documents WHERE id=?", (doc_id,))
             if not r:
                 raise LibraryError(404, "not_found", "Document not found")
             with self.db.tx() as c:
-                c.execute("DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id=?)", (doc_id,))
-                c.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
+                self._drop_index(c, doc_id)
                 c.execute("DELETE FROM documents WHERE id=?", (doc_id,))
             # Restored profiles may still contain the source profile's absolute path.
             ext = Path(r["filename"]).suffix.lower()
@@ -224,25 +311,78 @@ class Library:
                 except OSError:
                     pass
 
-    def search(self, query: str, k: int = 5, document_ids: list[str] | None = None) -> list[dict[str, Any]]:
-        fq = _fts_query(query)
-        if not fq:
-            return []
-        k = max(1, min(int(k), 20))
-        sql = ("SELECT c.id, c.document_id, c.page, c.text, d.title, bm25(chunks_fts) AS rank FROM chunks_fts "
-               "JOIN chunks c ON c.id = chunks_fts.chunk_id JOIN documents d ON d.id = c.document_id "
-               "WHERE chunks_fts MATCH ?")
-        params: list[Any] = [fq]
-        if document_ids:
-            sql += f" AND c.document_id IN ({','.join('?' * len(document_ids))})"
-            params += document_ids
-        sql += " ORDER BY rank LIMIT ?"
-        params.append(k)
-        out = []
-        for r in self.db.q(sql, params):
-            out.append({"chunk_id": r["id"], "document_id": r["document_id"], "title": r["title"], "page": r["page"],
-                        "snippet": r["text"][:400], "score": round(-float(r["rank"]), 4), "_text": r["text"]})
+    def _match(self, fts: str, scope: list[str] | None, k: int) -> list[Any]:
+        # The index ranks first and only the best passages are read. With chosen books, the book has to be checked before the cut.
+        if scope:
+            best = ("SELECT chunks_fts.rowid AS row, chunk_id, bm25(chunks_fts) AS score FROM chunks_fts JOIN chunks ON chunks.id = chunk_id "
+                    f"WHERE chunks_fts MATCH ? AND document_id IN ({','.join('?' * len(scope))}) ORDER BY score LIMIT ?")
+        else:
+            best = ("SELECT f.rowid AS row, f.chunk_id, b.score FROM (SELECT rowid AS row, rank AS score FROM chunks_fts "
+                    "WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?) b JOIN chunks_fts f ON f.rowid = b.row")
+        return self.db.q("SELECT c.id, c.document_id, c.page, c.text, d.title, b.score AS rank, b.row AS fts_row, p.printed, p.heading, p.quality, "
+                         f"i.edition FROM ({best}) b JOIN chunks c ON c.id = b.chunk_id JOIN documents d ON d.id = c.document_id "
+                         "LEFT JOIN document_pages p ON p.document_id = c.document_id AND p.page = c.page "
+                         "LEFT JOIN document_info i ON i.document_id = c.document_id ORDER BY b.score", [fts, *(scope or []), k])
+
+    @staticmethod
+    def citation(r: Any, score: float) -> dict[str, Any]:
+        out = {"chunk_id": r["id"], "document_id": r["document_id"], "title": r["title"], "page": r["page"],
+               "snippet": r["text"][:400], "score": round(score, 4), "_text": r["text"]}
+        for k in ("printed", "heading", "edition"):
+            if r[k]:
+                out[k] = r[k]
+        if r["quality"] == "poor":
+            out["unreliable"] = True
         return out
+
+    def search(self, query: str, k: int = 5, document_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        return self.evidence(query, k, document_ids)["hits"]
+
+    def evidence(self, query: str, k: int = 4, document_ids: list[str] | None = None) -> dict[str, Any]:
+        """Passages for a question, plus whether they are about it. A passage must contain at least half of the question's
+        topic words, weighted by how rare they are, before the tutor may treat it as support."""
+        terms = content_terms(query)
+        empty = {"hits": [], "enough": False, "missing": terms, "conflict": False}
+        if not terms:
+            return empty
+        k = max(1, min(int(k), 20))
+        rows = self._match(" OR ".join(f'"{t}"' for t in terms), document_ids, 40)
+        if not rows:
+            return empty
+        where = f" AND c.document_id IN ({','.join('?' * len(document_ids))})" if document_ids else ""
+        total = self.db.q1("SELECT COUNT(*) n FROM chunks c WHERE 1=1" + where, document_ids or [])["n"]
+        ids = [r["id"] for r in rows]
+        by_row = {r["fts_row"]: r["id"] for r in rows}
+        weight, having = {}, {}
+        for t in terms:
+            found = {r[0] for r in self.db.q("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{t}"',))}
+            df = len(found) if not document_ids else self.db.q1(
+                "SELECT COUNT(*) n FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.chunk_id WHERE chunks_fts MATCH ?" + where, [f'"{t}"', *document_ids])["n"]
+            weight[t] = math.log(1 + (total + 1) / (df + 0.5))
+            having[t] = {cid for row, cid in by_row.items() if row in found}
+        whole = sum(weight.values())
+        cover = {i: sum(w for t, w in weight.items() if i in having[t]) / whole for i in ids}
+        best = max(cover.values())
+        ranked = sorted(rows, key=lambda r: (-round(cover[r["id"]], 2), r["rank"]))
+        kept = [r for r in ranked if cover[r["id"]] >= 0.6 * best][:k]
+        books = {r["document_id"]: (r["title"], r["edition"]) for r in kept}
+        pairs = list(books.values())
+        conflict = any(provenance.same_book(a[0], b[0]) for n, a in enumerate(pairs) for b in pairs[n + 1:])
+        return {"hits": [self.citation(r, cover[r["id"]]) for r in kept], "enough": best >= 0.5,
+                "missing": [t for t in terms if not having[t]], "conflict": conflict}
+
+    def passages(self, chunk_ids: list[str]) -> list[dict[str, Any]]:
+        out = []
+        for cid in chunk_ids[:8]:
+            r = self.db.q1("SELECT c.id, c.document_id, c.page, c.text, d.title, p.printed, p.heading, p.quality, i.edition FROM chunks c "
+                           "JOIN documents d ON d.id=c.document_id LEFT JOIN document_pages p ON p.document_id=c.document_id AND p.page=c.page "
+                           "LEFT JOIN document_info i ON i.document_id=c.document_id WHERE c.id=?", (cid,))
+            if r:
+                out.append(self.citation(r, 1.0))
+        return out
+
+    def exists(self, chunk_id: str) -> bool:
+        return self.db.q1("SELECT 1 FROM chunks WHERE id=?", (chunk_id,)) is not None
 
     def pages(self, doc_id: str) -> list[dict[str, Any]]:
         if not self.db.q1("SELECT 1 FROM documents WHERE id=?", (doc_id,)):
@@ -262,17 +402,29 @@ class Library:
         d = self.db.q1("SELECT * FROM documents WHERE id=?", (doc_id,))
         if not d:
             raise LibraryError(404, "not_found", "Document not found")
-        rows = self.db.q("SELECT id, idx, text FROM chunks WHERE document_id=? AND page=? ORDER BY idx", (doc_id, page))
+        rows = self.db.q("SELECT c.id, c.idx, c.text, o.start, o.stop FROM chunks c LEFT JOIN chunk_offsets o ON o.chunk_id=c.id "
+                         "WHERE c.document_id=? AND c.page=? ORDER BY c.idx", (doc_id, page))
         if not rows:
             raise LibraryError(404, "page_not_found", f"Page {page} has no text.")
         text = rows[0]["text"]
-        for r in rows[1:]:  # stitch chunks, removing the overlap
+        end = rows[0]["stop"]
+        for r in rows[1:]:
+            if end is not None and r["start"] is not None:
+                text += r["text"][end - r["start"]:] if r["start"] < end else "\n\n" + r["text"]
+                end = max(end, r["stop"])
+                continue
+            # Imported by an older version, without offsets: stitch chunks, removing the overlap
             nxt = r["text"]
             ov = next((k for k in range(min(len(text), len(nxt), OVERLAP + 50), 10, -1) if text.endswith(nxt[:k])), 0)
             text += ("" if ov else " ") + nxt[ov:]
         citation = {"chunk_id": rows[0]["id"], "document_id": doc_id, "title": d["title"], "page": page,
                     "snippet": text[:400], "score": 1.0}
-        return {"title": d["title"], "page": page, "text": text, "citation": citation}
+        meta = self.db.q1("SELECT printed, heading, quality FROM document_pages WHERE document_id=? AND page=?", (doc_id, page))
+        if meta:
+            citation.update({k: meta[k] for k in ("printed", "heading") if meta[k]})
+        return {"title": d["title"], "page": page, "text": text, "citation": citation, "pages": d["pages"],
+                "printed": meta["printed"] if meta else None, "heading": meta["heading"] if meta else None,
+                "quality": meta["quality"] if meta else "ok", "is_pdf": d["filename"].lower().endswith(".pdf")}
 
     def quiz_chunks(self, doc_id: str, n: int, page: int | None = None) -> list[Any]:
         if not self.db.q1("SELECT 1 FROM documents WHERE id=?", (doc_id,)):

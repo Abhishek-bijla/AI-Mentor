@@ -5,17 +5,19 @@ def test_schema_one_profile_and_backup_upgrade_preserve_learner_data(
     tmp_path, make_client, monkeypatch
 ):
     profile = tmp_path / "previous-profile"
-    text = b"Chlorophyll captures light energy during photosynthesis."
+    text = "Chlorophyll captures light energy during photosynthesis."
     with monkeypatch.context() as legacy:
         legacy.setattr(dbmod, "MIGRATIONS", dbmod.MIGRATIONS[:1])
         old, old_app = make_client(data_dir=profile)
         assert old_app.state.db.q1("SELECT version FROM schema_version")[0] == 1
         assert old.put("/api/settings", json={"language": "hindi"}).is_success
-        imported = old.post(
-            "/api/documents/import", files={"file": ("Lesson.txt", text, "text/plain")}
-        )
-        assert imported.is_success, imported.text
-        document_id = imported.json()["id"]
+        # Written as version 1 wrote it: today's importer needs the page tables added by a later migration.
+        document_id = "0123456789abcdef"
+        with old_app.state.db.tx() as c:
+            c.execute("INSERT INTO documents VALUES (?,'Lesson','Lesson.txt',1,1,?,'',NULL,'2026-12-20T00:00:00Z')",
+                      (document_id, len(text)))
+            c.execute("INSERT INTO chunks VALUES (?,?,1,0,?)", (f"{document_id}:1:0", document_id, text))
+            c.execute("INSERT INTO chunks_fts (text, chunk_id) VALUES (?,?)", (text, f"{document_id}:1:0"))
         backup = old.post("/api/data/backup")
         assert backup.is_success, backup.text
         old_app.state.db.close()

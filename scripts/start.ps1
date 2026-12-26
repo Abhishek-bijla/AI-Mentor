@@ -101,5 +101,13 @@ try {
 } finally {
     if ($warmClient) { $warmClient.Dispose() }
     if ($warmBody) { $warmBody.Dispose() }
-    if (-not $proc.HasExited) { Stop-Process -InputObject $proc -Force }
+    if (-not $proc.HasExited) {
+        # Let it save a half-written answer and close its database. Force it only if that takes too long.
+        try {
+            $dataDir = if ($env:MENTOROS_DATA_DIR) { $env:MENTOROS_DATA_DIR } else { "$Root\data" }
+            $token = (Get-Content -LiteralPath (Join-Path $dataDir '.token') -Raw).Trim()
+            $null = Invoke-RestMethod -Method Post -Uri "$url/api/shutdown" -Headers @{ 'X-MentorOS-Token' = $token } -TimeoutSec 3
+        } catch { Write-Verbose "The stop request was not answered; it may be stopping already." }
+        if (-not $proc.WaitForExit(12000)) { Stop-Process -InputObject $proc -Force }
+    }
 }

@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { VOICE_PRESETS, type Health, type MemoryItem, type Settings as SettingsT, type VoiceCatalog, type VoicePreset } from "../api/contract";
 import { api, errorText } from "../api/client";
 import { useAsync } from "../lib/useAsync";
 import { ErrorBox, Spinner } from "../components/Common";
 import { fmtBytes, fmtDate } from "../lib/format";
 import { CharacterStudio } from "./CharacterStudio";
+import { Appearance, Features, HealthDetails } from "./Diagnostics";
+import { TextField } from "../components/TextField";
 import { normalizeLanguage, useCompanion } from "../components/Companion";
 import { applyPreset, applySlider, HINDI_VOICE_NOTE, speak, stop as stopVoice, TEST_PHRASE, useLocalVoices, voiceCatalog, voiceSettingsOf } from "../lib/voice";
 import { canRecord, sttStatus } from "../components/MicButton";
 import { savePortrait } from "../lib/portrait";
+import { Icon } from "../components/Icon";
 
 const PRESET_IDS = Object.keys(VOICE_PRESETS) as Exclude<VoicePreset, "custom">[];
 
@@ -126,7 +129,7 @@ function SettingsForm() {
   useEffect(() => {
     if (s.data) setForm({ ...s.data, ...voiceSettingsOf(s.data), language: normalizeLanguage(s.data.language) });
   }, [s.data]);
-  if (s.error) return <ErrorBox error={s.error} />;
+  if (s.error) return <ErrorBox error={s.error} retry={s.reload} />;
   if (!form) return <Spinner label="Loading settings…" />;
   const set = <K extends keyof SettingsT>(k: K, v: SettingsT[K]) => {
     setSaved(false);
@@ -153,6 +156,8 @@ function SettingsForm() {
   };
   return (
     <form className="settings-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <fieldset className="form-group">
+      <legend>You and your tutor</legend>
       <label>
         Language / भाषा{" "}
         <select data-testid="language" value={form.language} onChange={(e) => set("language", e.target.value as SettingsT["language"])}>
@@ -167,11 +172,15 @@ function SettingsForm() {
       <label>
         Explanation style{" "}
         <select value={form.explanation_style} onChange={(e) => set("explanation_style", e.target.value as SettingsT["explanation_style"])}>
-          <option value="simple">simple</option>
-          <option value="detailed">detailed</option>
-          <option value="socratic">socratic</option>
+          <option value="child">Like I'm ten, step by step</option>
+          <option value="simple">Simple</option>
+          <option value="detailed">Detailed</option>
+          <option value="socratic">Asks me questions</option>
         </select>
       </label>
+      </fieldset>
+      <fieldset className="form-group">
+      <legend>Tutor model</legend>
       <label>
         Reasoning effort (think level){" "}
         <select value={form.think_level} onChange={(e) => set("think_level", e.target.value as SettingsT["think_level"])}>
@@ -180,15 +189,18 @@ function SettingsForm() {
           <option value="high">high (slowest)</option>
         </select>
       </label>
-      <label>
-        Context size (tokens, 2048–32768){" "}
-        <input type="number" min={2048} max={32768} step={1024} value={form.num_ctx} onChange={(e) => set("num_ctx", Number(e.target.value))} />
-      </label>
+      <TextField label="Context size (tokens, 2048–32768)" type="number" min={2048} max={32768} step={1024} value={form.num_ctx} onChange={(v) => set("num_ctx", Number(v))}
+        check={(v) => (+v >= 2048 && +v <= 32768 ? null : "Enter a number from 2048 to 32768.")} />
       <small className="muted">Larger context uses much more RAM; 4096 is recommended on 16 GB machines.</small>
+      <label><input type="checkbox" checked={form.low_memory ?? false} onChange={(e) => set("low_memory", e.target.checked)} /> Low-memory mode: smaller context, and the model leaves memory a minute after each answer (slower to start again)</label>
+      </fieldset>
+      <fieldset className="form-group">
+      <legend>Read-aloud</legend>
       <label><input type="checkbox" checked={form.tts_enabled} onChange={(e) => set("tts_enabled", e.target.checked)} /> Enable read-aloud (on-device voices only)</label>
+      </fieldset>
       <VoiceSection form={form} onChange={(next) => { setSaved(false); setForm(next); }} />
       <div className="actions">
-        <button type="submit" disabled={busy}>Save settings</button>
+        <button type="submit" className="primary" disabled={busy}>Save settings</button>
         {saved ? <span role="status">Saved.</span> : null}
       </div>
       <ErrorBox error={err} />
@@ -226,13 +238,12 @@ function MemorySection() {
     <>
       <p className="muted">What the tutor remembers about you. Stored only on this computer.</p>
       <ErrorBox error={m.error} />
-      {m.data && m.data.length === 0 ? <p className="muted">No memory items.</p> : null}
+      {m.data && m.data.length === 0 ? <p className="muted">No memory items. Add something the tutor should keep in mind, such as an exam date or a topic that keeps tripping you up.</p> : null}
       <ul className="memory-list">
         {(m.data ?? []).map((it) => (
           <li key={it.id}>
-            <span className="badge">{it.kind}</span> {it.content}
-            {it.skill_id ? <span className="muted"> · {it.skill_id}</span> : null}
-            <span className="muted"> · {fmtDate(it.created_at)}</span>{" "}
+            <span className="badge">{it.kind}</span>
+            <span className="memory-text">{it.content}<small className="muted">{it.skill_id ? `${it.skill_id} · ` : ""}{fmtDate(it.created_at)}</small></span>
             <button type="button" className="icon-btn" aria-label={`Delete memory: ${it.content}`} onClick={() => del(it.id)}>✕</button>
           </li>
         ))}
@@ -295,9 +306,10 @@ function DataSection() {
       return `Backup created: ${b.name} (${fmtBytes(b.bytes)}).`;
     });
   const restore = (name: string) => {
-    if (!window.confirm(`Restore backup “${name}”? Current data will be replaced by this backup.`)) return;
+    if (!window.confirm(`Restore backup “${name}”? Your current data is replaced, and a copy of it is added to this list first.`)) return;
     void wrap(async () => {
       await api.restore(name);
+      backups.reload();
       return `Restored ${name}. Reload the app to see restored data.`;
     });
   };
@@ -309,19 +321,22 @@ function DataSection() {
       backups.reload();
       return alsoBackups ? "All learner data and every backup deleted." : "All learner data deleted. Backups were kept (you can restore one).";
     });
+  const newest = backups.data?.reduce<string | null>((n, b) => (!n || b.created_at > n ? b.created_at : n), null);
   return (
     <>
+      <p className="muted">Everything you do is stored on this computer. Take a copy, go back to an earlier one, or erase it.</p>
       <div className="actions">
         <button type="button" onClick={exportJson} disabled={busy}>Export my data (JSON)</button>
         <button type="button" onClick={backupNow} disabled={busy}>Back up now</button>
       </div>
       {msg ? <p role="status">{msg}</p> : null}
       <ErrorBox error={err} />
-      <h4>Backups</h4>
+      <h3>Backups</h3>
       <ErrorBox error={backups.error} />
-      {backups.data && backups.data.length === 0 ? <p className="muted">No backups yet.</p> : null}
+      {backups.data && backups.data.length === 0 ? <p className="muted">No backups yet. “Back up now” saves a copy you can restore from this list.</p> : null}
+      {backups.data?.length && newest ? <p className="muted">{backups.data.length} {backups.data.length === 1 ? "copy" : "copies"}, {fmtBytes(backups.data.reduce((n, b) => n + b.bytes, 0))} in all. Newest: {fmtDate(newest)}.</p> : null}
       {backups.data && backups.data.length ? (
-        <table className="data-table">
+        <div className="scroll-x"><table className="data-table">
           <thead><tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Created</th><th scope="col">Action</th></tr></thead>
           <tbody>
             {backups.data.map((b) => (
@@ -329,9 +344,9 @@ function DataSection() {
                 <td><button type="button" onClick={() => restore(b.name)} disabled={busy}>Restore</button></td></tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       ) : null}
-      <h4>Delete all data</h4>
+      <h3>Delete all data</h3>
       <form className="inline-form danger-zone" onSubmit={(e) => { e.preventDefault(); if (confirmText === "DELETE") void deleteAll(); }}>
         <label>Type <strong>DELETE</strong> to confirm <input type="text" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} autoComplete="off" /></label>
         <label><input type="checkbox" checked={alsoBackups} data-testid="delete-backups" onChange={(e) => setAlsoBackups(e.target.checked)} /> Also delete backups listed above (cannot be undone)</label>
@@ -376,26 +391,62 @@ function ModelStatus({ health, error }: { health: Health | null; error: string |
     ["Read-aloud", health.features.voice_tts],
     ["Speech input", health.features.voice_stt],
   ];
+  const marks: [string, boolean, string][] = [
+    ["Ollama", l.reachable, l.reachable ? "running" : "not reachable"],
+    ["Tutor model", l.model_installed, l.model_installed ? "installed" : "not installed"],
+    ["In memory", l.loaded, l.loaded ? "loaded, answers start at once" : "loads with your next question"],
+    ["Your data", health.db_ok, health.db_ok ? "database is fine" : "database error"],
+  ];
   return (
     <>
+      <ul className="marks">{marks.map(([k, ok, v]) => <li key={k}><span className={ok ? "dot ok" : "dot"} aria-hidden="true" /><span><strong>{k}</strong><small className="muted">{v}</small></span></li>)}</ul>
       {l.detail ? <p className="warning">{l.detail}</p> : null}
-      <table className="data-table kv">
-        <tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody>
-      </table>
+      <details>
+        <summary>All technical details</summary>
+        <table className="data-table kv">
+          <tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody>
+        </table>
+      </details>
     </>
   );
 }
 
+const SECTIONS = [
+  ["look", "Appearance"], ["character", "Character studio"], ["settings", "Preferences"], ["features", "Features"],
+  ["memory", "Memory"], ["data", "Data"], ["model", "Model status"], ["health", "Health"],
+] as const;
+
 export function Settings({ health, healthError }: { health: Health | null; healthError: string | null }) {
   const [formKey, setFormKey] = useState(0);
+  const jump = (id: string) => {
+    const h = document.getElementById(`h-${id}`);
+    h?.closest("section")?.scrollIntoView({ block: "start" });
+    h?.focus({ preventScroll: true });
+  };
+  const body: Record<(typeof SECTIONS)[number][0], ReactNode> = {
+    look: <Appearance />,
+    character: <CharacterStudio onVoiceApplied={() => setFormKey((k) => k + 1)} />,
+    settings: <SettingsForm key={formKey} />,
+    features: <Features />,
+    memory: <MemorySection />,
+    data: <DataSection />,
+    model: <><ModelStatus health={health} error={healthError} /><SpeechInputStatus /></>,
+    health: <><p className="muted">Measured and kept on this computer only.</p><HealthDetails /></>,
+  };
   return (
-    <div className="screen">
-      <h2>Settings</h2>
-      <section className="card" aria-labelledby="h-character"><h3 id="h-character">Character studio</h3><CharacterStudio onVoiceApplied={() => setFormKey((k) => k + 1)} /></section>
-      <section className="card" aria-labelledby="h-settings"><h3 id="h-settings">Preferences</h3><SettingsForm key={formKey} /></section>
-      <section className="card" aria-labelledby="h-memory"><h3 id="h-memory">Memory</h3><MemorySection /></section>
-      <section className="card" aria-labelledby="h-data"><h3 id="h-data">Data</h3><DataSection /></section>
-      <section className="card" aria-labelledby="h-model"><h3 id="h-model">Model status</h3><ModelStatus health={health} error={healthError} /><SpeechInputStatus /></section>
+    <div className="page wide settings">
+      <header className="screen-head">
+        <span className="tile"><Icon name="settings" /></span>
+        <div><h1>Settings</h1><p className="muted">How the app looks, how your tutor teaches and speaks, and what is kept on this computer.</p></div>
+      </header>
+      <div className="settings-split">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SECTIONS.map(([id, name]) => <button key={id} type="button" className="text" onClick={() => jump(id)}>{name}</button>)}
+        </nav>
+        <div className="settings-body">
+          {SECTIONS.map(([id, name]) => <section key={id} className="panel" aria-labelledby={`h-${id}`}><h2 id={`h-${id}`} tabIndex={-1}>{name}</h2>{body[id]}</section>)}
+        </div>
+      </div>
     </div>
   );
 }

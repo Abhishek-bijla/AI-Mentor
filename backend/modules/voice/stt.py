@@ -116,6 +116,8 @@ class SpeechToText:
             raise VoiceError(422, "validation_error", "language must be auto, english, hindi or hinglish")
         if suffix not in (".webm", ".ogg", ".wav", ".mp4", ".m4a"):
             suffix = ".webm"
+        if not (audio.startswith((b"\x1aE\xdf\xa3", b"OggS", b"RIFF")) or audio[4:8] == b"ftyp"):
+            raise VoiceError(422, "audio_unreadable", "That isn't a sound recording this app can read.")
         if not self._lock.acquire(timeout=1):
             raise VoiceError(409, "stt_busy", "Still listening to your previous message — try again in a moment.")
         try:

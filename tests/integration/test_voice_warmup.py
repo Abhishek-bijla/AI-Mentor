@@ -75,3 +75,11 @@ def test_warm_up_skipped_when_ram_is_low(make_client, monkeypatch):
                 break
             time.sleep(0.05)
     assert st["warm_up"]["state"] == "skipped" and "1.2 GB" in st["warm_up"]["detail"]
+
+
+def test_mixed_voice_needs_both_of_its_parts(tmp_path, monkeypatch):
+    k = KokoroVoice(tmp_path)
+    monkeypatch.setattr("modules.voice.kokoro.find_spec", lambda name: object())
+    fake_pack(k.voice_path, ["af_heart", "af_bella"])
+    k.model_path.write_bytes(b"onnx")
+    assert "kokoro-aiko" in {v["id"] for v in k.catalog()["voices"]}

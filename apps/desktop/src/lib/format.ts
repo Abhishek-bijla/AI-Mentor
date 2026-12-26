@@ -21,3 +21,9 @@ export function fmtBytes(b: number): string {
 export function pct(x: number): string {
   return `${Math.round(x * 100)}%`;
 }
+
+/** A day without a clock time, such as "Sun, 27 Dec". */
+export function fmtDay(iso: string): string {
+  const d = new Date(iso.length === 10 ? iso + "T12:00:00" : iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}

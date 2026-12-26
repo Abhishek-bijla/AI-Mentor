@@ -17,7 +17,7 @@ class GatedFixtureLLM(FixtureLLM):
         self.closed = asyncio.Event()
 
     async def stream_chat(self, messages, **kwargs):
-        if messages[-1]["content"] != "Block model output":
+        if not messages[-1]["content"].startswith("Block model output"):
             async for chunk in super().stream_chat(messages, **kwargs):
                 yield chunk
             return

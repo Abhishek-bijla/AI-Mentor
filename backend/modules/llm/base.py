@@ -25,7 +25,8 @@ class LLM(Protocol):
     model: str
 
     def stream_chat(self, messages: list[dict[str, str]], *, think: str = "low", num_ctx: int = 4096,
-                    format: dict | None = None) -> AsyncIterator[Chunk]: ...
+                    format: dict | None = None, num_predict: int | None = None,
+                          keep_alive: str = "30m") -> AsyncIterator[Chunk]: ...
 
     async def status(self) -> dict[str, Any]: ...
 
@@ -41,7 +42,8 @@ def map_ollama_error(text: str) -> LLMError:
 
 
 class GenerationQueue:
-    """One generation at a time (plan: one loaded model, one concurrent generation)."""
+    """One generation at a time (plan: one loaded model, one concurrent generation), and a short queue behind it."""
+    MAX_WAITING = 3
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -66,6 +68,11 @@ class GenerationQueue:
         ev.set()
         return True
 
+    def cancel_all(self) -> int:
+        for ev in self._cancel.values():
+            ev.set()
+        return len(self._cancel)
+
     def release_id(self, request_id: str) -> None:
         self._cancel.pop(request_id, None)
 
@@ -76,6 +83,8 @@ class GenerationQueue:
         """Wait for the slot. Returns False if cancelled while queued."""
         if cancel_ev.is_set():
             return False
+        if self._waiting >= self.MAX_WAITING:
+            raise LLMError("busy", "The tutor is still working on earlier questions. Wait for one to finish, then ask again.")
         self._waiting += 1
         acquire = asyncio.create_task(self._lock.acquire())
         stop = asyncio.create_task(cancel_ev.wait())

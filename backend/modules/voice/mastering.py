@@ -2,7 +2,7 @@
 
 1. remove DC offset and low rumble (gentle high-pass ≈ 70 Hz),
 2. trim dead air at the start/end (keeps a short natural lead-in and tail),
-3. level loudness: speech RMS to -19 dBFS (gain limited to ±12 dB), so voices and sentences match,
+3. level loudness: speech RMS to -16 dBFS (gain limited to ±12 dB), so voices and sentences match,
 4. soft peak limiter at -1.5 dBFS (no harsh clipping),
 5. short raised-cosine fades, so consecutive sentence chunks never click.
 
@@ -15,7 +15,7 @@ import math
 import wave
 from array import array
 
-TARGET_DBFS = -19.0
+TARGET_DBFS = -16.0
 MAX_GAIN_DB = 12.0
 LIMIT_DBFS = -1.5
 SILENCE_DBFS = -48.0

@@ -19,6 +19,8 @@ Run these commands from the repository root. For first-time setup, run `scripts\
 - **Tutor chat**: ask anything, in any language mix ("loop kaise kaam karta hai?"). Roles: Friend, Teacher, Examiner, Planner, Coach…
 - **Library → Teach me**: import your book (PDF/TXT/MD). The tutor teaches it page by page with page citations, and quizzes you
   with questions it must quote from your book.
+- **Tools**: explain simply, solve step by step, summarise, compare, exam answers, memory tricks, Hindi and English, teach it back,
+  flashcard maker, calculator, graph plotter and focus timer. Answers can be read aloud, copied or saved as notes. Tools earn no XP.
 - **Reviews**: spaced recall after 1, 3, 7 and 14 days (+100 XP each time you remember).
 - **Progress**: level, XP, quests, error patterns, and speed (compared fairly; never an IQ guess).
 - **Settings**: language, voice (Piper neural voices incl. Hindi, presets like *Calm friend* / *Cheerful anime-style*),
@@ -34,5 +36,6 @@ Everything stays in `data\` on this laptop. There's no cloud, no telemetry, and 
 
 ## Development
 
+- `docs/OPERATIONS.md`: health, logs, backups, trying a new version on a copy, going back.
 - See `docs/` for architecture, privacy, voice setup, and Windows packaging.
 - Run `scripts/verify.ps1` for the release checks. Use `scripts/verify.ps1 -Offline` with the network disconnected for offline verification.

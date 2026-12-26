@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Visualization, VizQuality } from "../api/contract";
 import { api, errorText } from "../api/client";
+import { useFlag } from "../lib/useFlags";
 import { useAsync } from "../lib/useAsync";
 import { ErrorBox, Spinner } from "../components/Common";
 import { useCompanion } from "../components/Companion";
@@ -10,6 +11,7 @@ import { fmtDate } from "../lib/format";
 const Lab3d = lazy(() => import("../viz/Lab3d"));
 
 export function Visualize() {
+  const labOn = useFlag("lab_3d");
   const companion = useCompanion();
   const { setActivity, say } = companion;
   const templates = useAsync(() => api.vizTemplates(), []);
@@ -89,14 +91,14 @@ export function Visualize() {
   return (
     <div className="screen visualize with-companion-pad" data-testid="visualize-screen">
       <h2>Visualize</h2>
-      <section className="card" aria-label="3D lab">
+      {labOn ? <section className="card" aria-label="3D lab">
         <button type="button" disabled={busy} aria-expanded={labOpen} aria-controls="visualize-lab-content" onClick={() => setLabOpen(!labOpen)}>
           {labOpen ? "Close 3D lab" : "Open 3D lab"}
         </button>
         <div id="visualize-lab-content" hidden={!labOpen}>
           {labOpen && <Suspense fallback={<Spinner label="Loading 3D lab…" />}><Lab3d /></Suspense>}
         </div>
-      </section>
+      </section> : null}
       <section className="card" aria-label="Create a visualization">
         <form className="viz-form" onSubmit={(e) => { e.preventDefault(); void generate(); }}>
           <label htmlFor="viz-prompt">Kya dekhna hai? What do you want to see?</label>

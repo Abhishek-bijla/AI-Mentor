@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
-import type { Settings } from "../api/contract";
+import type { Settings, TutorRole } from "../api/contract";
 import { canRecord, pickMime, sttStatus } from "../components/MicButton";
 import type { Visemes } from "./lipsync";
-import { SpeechChunker, type TurnTimings } from "./speechChunks";
-import { speak, stop as stopVoice, voiceCatalog } from "./voice";
+import type { TurnTimings } from "./speechChunks";
+import { isDevanagari, liveSpeech, stop as stopVoice, voiceCatalog, type Playback } from "./voice";
 
 type Phase = "idle" | "connecting" | "listening" | "transcribing" | "thinking" | "speaking";
 /** Sends one turn; `onDelta(fullTextSoFar)` is called as the answer streams in. */
@@ -19,6 +19,22 @@ export function isHangup(text: string): boolean {
 /** The recorder waits this long after your last sound before it decides you finished. */
 export const END_OF_SPEECH_MS = 760;
 
+/** After this much silence the tutor says it is thinking. */
+export const THINKING_AFTER_MS = 2500;
+
+export function greeting(name: string, language: Settings["language"]): string {
+  return language === "hindi" || language === "hinglish" ? `हाय, मैं ${name} हूँ! बताओ, आज क्या सीखें?` : `Hey, it's ${name}! What shall we learn today?`;
+}
+
+export function thinkingLine(question: string): string {
+  return isDevanagari(question) ? "हाँ, एक सेकंड, सोचने दो।" : "Okay, let me think for a second.";
+}
+
+/** Speech must be louder than this. It follows the room, so a quiet microphone still works; it never needs more than 0.02. */
+export function speechThreshold(roomNoise: number): number {
+  return Math.min(0.02, Math.max(0.008, roomNoise * 3.5));
+}
+
 function recordTurn(stream: MediaStream, analyser: AnalyserNode, signal: AbortSignal): Promise<Blob | null> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
@@ -28,6 +44,7 @@ function recordTurn(stream: MediaStream, analyser: AnalyserNode, signal: AbortSi
     const chunks: Blob[] = [];
     const started = performance.now();
     let voiceMs = 0;
+    let room = Infinity;
     let lastVoice = 0;
     let stopping = false;
 
@@ -60,7 +77,8 @@ function recordTurn(stream: MediaStream, analyser: AnalyserNode, signal: AbortSi
       const now = performance.now();
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
-      if (rms > 0.02) {
+      room = Math.min(rms, room === Infinity ? rms : room + 0.00002);
+      if (rms > speechThreshold(room)) {
         voiceMs += 50;
         lastVoice = now;
       } else if (voiceMs < 150 && now - lastVoice > 350) {
@@ -74,10 +92,11 @@ function recordTurn(stream: MediaStream, analyser: AnalyserNode, signal: AbortSi
   });
 }
 
-export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | undefined) {
+export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | undefined, tutorName = "your tutor", role: TutorRole = "friend") {
   const [phase, setPhase] = useState<Phase>("idle");
   const [notice, setNotice] = useState("");
   const current = useRef<AbortController | null>(null);
+  const currentTurn = useRef<AbortController | null>(null);
   const speechLevel = useRef<number | null>(null);
   const visemes = useRef<Visemes | null>(null);
   const [timings, setTimings] = useState<TurnTimings | null>(null);
@@ -132,6 +151,23 @@ export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | und
       analyser.fftSize = 512;
       source.connect(analyser);
       const language = settings.language ?? "auto";
+      void api.chatPrepare(role).catch(() => {}); // only makes the first answer start sooner
+      const playback: Playback = {
+        context,
+        onLevel: (level) => { speechLevel.current = level; },
+        onVisemes: (v) => { visemes.current = v; },
+      };
+      // Greet first: the learner hears at once that the sound works. The microphone is off so it doesn't hear the greeting.
+      tracks.forEach((track) => { track.enabled = false; });
+      try {
+        const hello = liveSpeech(settings, { ...playback, onPlay: () => setPhase("speaking") });
+        const { detail } = await hello.finish(greeting(tutorName, language));
+        if (detail) setNotice(detail);
+      } catch (error) {
+        signal.throwIfAborted();
+        setNotice(errorText(error));
+      }
+      signal.throwIfAborted();
       while (!signal.aborted) {
         if (!tracks.some((track) => track.readyState === "live")) throw new Error("Microphone disconnected.");
         tracks.forEach((track) => { track.enabled = true; });
@@ -152,11 +188,9 @@ export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | und
         }
         setPhase("thinking");
         // Speak while the answer is still being written: each finished sentence is voiced right away.
-        const chunker = new SpeechChunker();
-        const queue: string[] = [];
-        let answerDone = false;
-        let wake: (() => void) | null = null;
-        const notify = () => { const w = wake; wake = null; w?.(); };
+        const turn = new AbortController();
+        currentTurn.current = turn;
+        const turnSignal = AbortSignal.any([signal, turn.signal]);
         let firstToken: number | null = null;
         let firstChunk: number | null = null;
         let firstAudio: number | null = null;
@@ -172,62 +206,39 @@ export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | und
           setTimings(t);
           timingHistory.current = [...timingHistory.current.slice(-19), t];
         };
-        const enqueue = (chunks: string[]) => {
-          if (chunks.length && firstChunk == null) firstChunk = performance.now();
-          queue.push(...chunks);
-          notify();
-        };
-        const playback = {
-          context,
-          onLevel: (level: number | null) => { speechLevel.current = level; },
-          onVisemes: (v: Visemes | null) => { visemes.current = v; },
+        const live = liveSpeech(settings, {
+          ...playback,
           onPlay: () => {
             if (firstAudio != null) return;
             firstAudio = performance.now();
             setPhase("speaking");
             record();
           },
-        };
-        const speaker = (async () => {
-          let detail = "";
-          while (!signal.aborted) {
-            const chunk = queue.shift();
-            if (chunk) {
-              const result = await speak(chunk, settings, playback);
-              detail = result.detail ?? detail;
-              if (result.stopped) break;
-              continue;
-            }
-            if (answerDone) break;
-            await new Promise<void>((resolve) => { wake = resolve; });
-          }
-          return detail;
-        })();
-        let answer: string | undefined;
+        });
+        // A long silence feels like a dropped call, so say that the answer is coming.
+        const patience = window.setTimeout(() => { if (firstChunk == null) live.aside(thinkingLine(text)); }, THINKING_AFTER_MS);
         try {
-          answer = await latestSend.current(text, signal, (full) => {
+          const answer = await latestSend.current(text, turnSignal, (full) => {
             if (firstToken == null) firstToken = performance.now();
-            enqueue(chunker.push(full));
+            if (live.push(full) && firstChunk == null) firstChunk = performance.now();
           });
+          window.clearTimeout(patience);
           signal.throwIfAborted();
-          if (answer) enqueue(chunker.flush(answer));
-        } finally {
-          answerDone = true;
-          notify();
-        }
-        signal.throwIfAborted();
-        try {
-          const detail = await speaker;
+          if (answer && firstChunk == null) firstChunk = performance.now();
+          const said = turn.signal.aborted ? null : await live.finish(answer);
           signal.throwIfAborted();
-          setNotice(detail);
+          if (turn.signal.aborted) {
+            setNotice("");
+            continue;
+          }
+          if (firstAudio == null) record();
+          setNotice(answer?.trim() ? said?.detail ?? "" : "The tutor didn’t finish its reply. You can try again.");
         } catch (error) {
           signal.throwIfAborted();
-          setNotice(errorText(error));
-        }
-        if (firstAudio == null) record();
-        if (!answer?.trim()) {
-          setNotice("The tutor didn’t finish its reply. You can try again.");
-          continue;
+          if (!turn.signal.aborted) setNotice(errorText(error));
+        } finally {
+          window.clearTimeout(patience);
+          if (currentTurn.current === turn) currentTurn.current = null;
         }
       }
     } catch (error) {
@@ -251,6 +262,12 @@ export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | und
     }
   }
 
+  /** Stop the tutor mid-answer and listen again. */
+  function interrupt() {
+    currentTurn.current?.abort();
+    stopVoice();
+  }
+
   function end() {
     const controller = current.current;
     current.current = null;
@@ -259,6 +276,6 @@ export function useTutorCall(sendTurn: SendTurn, settings: Settings | null | und
     setNotice("Call ended.");
   }
 
-  return { phase, notice, start, end, speechLevel, visemes, timings, timingHistory };
+  return { phase, notice, start, end, interrupt, speechLevel, visemes, timings, timingHistory };
 }
 

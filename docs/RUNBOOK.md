@@ -32,5 +32,8 @@ Reports go to `reports\`. The release is only "done" when `verification-offline.
 | Port 8765 busy | `scripts\start.ps1 -Port 8766` |
 | Reset everything | Settings → Data → Delete all data (back up first). |
 
+## Health, logs, staging, rollback
+See [OPERATIONS.md](OPERATIONS.md).
+
 ## Backup / restore
 Settings → Data → Back up now. Backups are in `data\backups\`. Restore from the same screen.

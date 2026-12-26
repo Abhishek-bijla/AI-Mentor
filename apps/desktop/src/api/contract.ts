@@ -15,7 +15,7 @@
  */
 
 export const API_VERSION = "1";
-export const CONTRACT_REVISION = "1.9"; // 1.1 friend/teach/voice · 1.2 character · 1.3 language · 1.4 visualizations · 1.5 realism · 1.6 caption translation · 1.7 speech-to-text + Kokoro voices · 1.8 own 3D model · 1.9 voice warm-up, Hindi Kokoro, mastered audio
+export const CONTRACT_REVISION = "1.12"; // 1.1 friend/teach/voice · 1.2 character · 1.3 language · 1.4 visualizations · 1.5 realism · 1.6 caption translation · 1.7 speech-to-text + Kokoro voices · 1.8 own 3D model · 1.9 voice warm-up, Hindi Kokoro, mastered audio · 1.10 interactive lessons, source modes, finish reasons, printed pages, low-memory mode · 1.11 health details, feature switches, undo, pages of long lists · 1.12 study tools, today and the last seven days on Home
 
 export interface ApiError {
   error: {
@@ -40,6 +40,7 @@ export interface Health {
     detail?: string; // advice when not reachable / not installed
   };
   db_ok: boolean;
+  alerts?: string[]; // 1.11
   queue: { busy: boolean; waiting: number };
   features: {
     rag: "fts5-bm25";
@@ -187,6 +188,7 @@ export interface TutorFeedback {
 // ---------- Chat (SSE) ----------
 export type TutorRole = "teacher" | "analyst" | "examiner" | "planner" | "memory" | "coach" | "friend";
 // "friend" (1.1): calm, warm study-buddy persona; default for teach-from-book.
+// 1.11: POST /api/chat/prepare {role} -> {prepared}: reads the fixed part of the prompt early, so a call answers sooner.
 // POST /api/chat/stream  (Accept: text/event-stream) body ChatRequest
 export interface ChatRequest {
   session_id?: number; // omit to create
@@ -198,12 +200,25 @@ export interface ChatRequest {
   document_ids?: string[];
   /** 1.1: teach-from-book. The tutor teaches this page step by step using its full text; citations = that page. */
   teach?: { document_id: string; page: number };
+  /** 1.10: general = no books; mixed = books first, general knowledge labelled; book = books only, says when they are not enough. */
+  source_mode?: SourceMode;
+  /** 1.10: gives the tutor the lesson's current state and keeps the conversation with that lesson. */
+  lesson_id?: string;
+  /** 1.11: the answer is spoken in a call, so it is short and has no lists. "Teach me the PDF I sent" and "next page" find the page. */
+  voice?: boolean;
+  /** 1.12: a study tool. The answer does this one job in a fixed layout and is stored like any other chat. */
+  tool?: ToolId;
 }
+export type ToolId = "explain" | "solve" | "summary" | "compare" | "exam" | "memory" | "translate" | "teachback";
+// 1.12: POST /api/tools/cards {text, n?: 2..10} -> {cards: {front, back}[]}. Suggestions only; POST /api/cards saves one.
+export type SourceMode = "general" | "mixed" | "book";
 /** SSE events (event: <name>\ndata: <json>):
- *  meta    {request_id, session_id, queue_position, citations: Citation[]}
- *  status  {state: "queued"|"loading_model"|"thinking"|"generating"}
+ *  meta    {request_id, session_id, queue_position, citations: Citation[]} + 1.10 {source_mode, evidence: "book"|"none"|"general"|"record" (1.11: answered from the learner's own data),
+ *           conflict, intent, lesson_id|null (a lesson that covers this question)}
+ *  status  {state: "queued"|"loading_model"|"thinking"|"generating"|"retrying"}
  *  token   {text}
- *  done    {message_id, tokens, first_token_ms, total_ms, tokens_per_sec}
+ *  done    {message_id, tokens, first_token_ms, total_ms, tokens_per_sec} + 1.10 {finish_reason: "stop"|"length"|"no_evidence",
+ *           final_text (after reference checks; replaces the streamed text), used, removed_refs, unknown_pages, step|null, retried}
  *  error   ApiError["error"]
  */
 // POST /api/chat/cancel/{request_id} -> {cancelled: boolean}
@@ -214,6 +229,11 @@ export interface Citation {
   page: number; // 1-based
   snippet: string;
   score: number;
+  printed?: string; // 1.10 page number printed in the book, when it could be established
+  heading?: string;
+  edition?: string;
+  unreliable?: boolean; // the page's extracted text looks garbled
+  available?: boolean; // false when the book has since been removed
 }
 export interface ChatSession { id: number; title: string; created_at: string; updated_at: string }
 export interface ChatMessage {
@@ -235,6 +255,81 @@ export interface DocumentInfo {
 // GET /api/documents/search?q=...&k=5 -> Citation[]
 // 1.1: GET /api/documents/{id}/pages -> DocumentPage[]   (table of contents for "Teach me this book")
 export interface DocumentPage { page: number; heading: string; chars: number }
+// 1.10 GET /api/documents/{id}/page/{page} -> DocumentPageText
+export interface DocumentPageText {
+  title: string; page: number; pages: number; text: string; citation: Citation;
+  printed: string | null; heading: string | null; quality: "ok" | "poor" | "empty"; is_pdf: boolean;
+}
+// 1.10 GET /api/documents/{id}/original -> the imported file · GET /api/documents/{id}/versions -> {id, title}[] that look like the same book
+
+// ---------- Interactive lessons (1.10) ----------
+// GET /api/home -> HomeView · GET /api/lessons -> LessonSummary[] · GET /api/lessons/reviews -> LessonReview[]
+// GET /api/lessons/match?q= -> {lesson_id: string | null} · GET /api/lessons/{id} -> LessonView (creates or resumes)
+// POST /api/lessons/{id}/action LessonAction -> LessonView · DELETE /api/lessons/{id} -> {deleted: true}
+export type LessonLevel = "new" | "started" | "reviewed" | "assisted" | "independent" | "recalled";
+export interface LessonStanding {
+  lesson_id: string; title: string; concept: string; field: string; level: LessonLevel; label: string; message: string;
+  counts: Record<"exposure" | "reviewed" | "assisted" | "independent" | "recall", number>;
+  first_error: string | null; durable: boolean;
+}
+export interface LessonSummary { id: string; title: string; concept: string; field: string; objective: string; updated_at: string | null; standing: LessonStanding }
+export interface LessonReview { lesson_id: string; title: string; concept: string; due_at: string; due: boolean; interval_days: number; reason: string }
+/** 1.12: counted from stored work in the laptop's own time zone. week = last 7 days, oldest first. */
+export interface TodayView { questions: number; problems: number; reviews: number; notes: number; streak: number; week: { day: string; count: number }[] }
+export interface HomeView {
+  today: TodayView;
+  continue: { lesson_id: string; title: string; where: string; updated_at: string } | null;
+  review: LessonReview | null; reviews_due: number;
+  books: { id: string; title: string; pages: number; warning: string | null; created_at: string }[];
+  lessons: LessonSummary[];
+}
+export type LessonMode = "learn" | "practice" | "exam";
+export type LessonDepth = "simple" | "normal" | "deep";
+export type LessonPane = "lesson" | "lab" | "sources";
+export interface LessonStep {
+  id: string; title: string; text: Record<LessonDepth, string> | null; // null while practice mode withholds the result
+  alt: string; visual: Record<string, unknown>; // shape depends on renderer
+  predict: { kind: "number" | "text" | "choice"; prompt: string; options?: string[]; made: { value: string | number; correct: boolean; answer: string | number } | null } | null;
+}
+export interface LessonField { name: string; kind: "number" | "text" | "multi"; label: string; options?: string[]; optional?: boolean; placeholder?: string }
+export interface LessonProblem {
+  kind: "transfer" | "review"; status: "open" | "solved" | "revealed"; prompt: string; code?: string; fields: LessonField[];
+  hints: number; hints_total: number; hint_texts: string[]; aided: boolean; tries: number; solution?: string;
+  last: { correct: boolean; right: string; change: string; next: string; ask: string; choices: { id: string; ask: string }[]; chosen: string | null } | null;
+}
+export interface LessonControl { name: string; label: string; kind: "number" | "range" | "choice" | "multi" | "text"; min?: number; max?: number; step?: number; options?: string[]; hint?: string }
+export interface LessonView {
+  id: string; title: string; concept: string; field: string; objective: string; renderer: "dp-table" | "object-graph" | "transform-grid" | "panels"; controls: LessonControl[];
+  opening: string; exam: string | null; steps: { id: string; title: string }[]; step: number; current: LessonStep;
+  problem: LessonProblem | null; recovered: boolean; standing: LessonStanding;
+  review: { due_at: string; due: boolean; reason: string } | null;
+  state: { language: "en" | "hi"; mode: LessonMode; depth: LessonDepth; inputs: Record<string, unknown>; draft: Record<string, unknown>;
+    question_draft: string; evidence: string[]; session_id: number | null; pane: LessonPane };
+}
+export type LessonAction =
+  | { type: "step"; step: number } | { type: "inputs"; inputs: Record<string, unknown>; to_start?: boolean } | { type: "reset" }
+  | { type: "predict"; value: string | number }
+  | { type: "prefs"; language?: "en" | "hi"; mode?: LessonMode; depth?: LessonDepth; pane?: LessonPane }
+  | { type: "draft"; draft?: Record<string, unknown>; question?: string }
+  | { type: "problem" } | { type: "hint" } | { type: "reveal" } | { type: "answer"; response: Record<string, unknown> }
+  | { type: "confirm"; choice: string } | { type: "close_problem" } | { type: "show_in_lab" }
+  | { type: "pin"; chunk_ids: string[] } | { type: "postpone" };
+// Notes, flashcards, timed exams and study plan (1.10). No model is involved in any of these.
+// GET/POST /api/notes · PUT /api/notes/{id} {title, body, base} (409 "changed" if base is old) · DELETE · POST /api/notes/{id}/cards -> {made}
+export interface Note { id: number; title: string; body: string; lesson_id: string | null; created_at: string; updated_at: string }
+// GET/POST /api/cards · POST /api/cards/{id}/review {good} (409 "not_due") · DELETE. Self-marked, so never counted as evidence.
+export interface Flashcard { id: number; front: string; back: string; due_at: string; interval_index: number; reviews: number; due: boolean }
+// GET /api/exams · GET /api/exams/current -> {exam} · POST /api/exams {lesson_ids, questions, minutes} · PUT /api/exams/{id}/answer · POST /api/exams/{id}/finish
+export interface ExamQuestion {
+  lesson_id: string; topic: string; prompt: string; code?: string; fields: LessonField[]; response: Record<string, unknown>;
+  result?: { correct: boolean; answered: boolean; note: string }; solution?: string; // only after the exam ends
+}
+export interface Exam { id: number; started_at: string; ends_at: string; finished_at: string | null; minutes: number; seconds_left: number; questions: ExamQuestion[]; correct: number | null; helped: boolean }
+export interface ExamSummary { id: number; finished_at: string; total: number; correct: number }
+// GET /api/plan -> {plan} · POST /api/plan {title, exam_date, topics} · POST /api/plan/tick {item, done} · DELETE
+export interface PlanItem { id: number; date: string; topic: string; kind: "study" | "review" | "exam"; lesson_id: string | null; done: boolean }
+export interface StudyPlan { title: string; exam_date: string; today: string; items: PlanItem[] }
+
 // POST /api/documents/{id}/quiz body {n: number (1-5), page?: number (1.2: only that page)} -> QuizQuestion[]
 export interface QuizQuestion {
   exercise_id: string; // answer via POST /api/learning/attempts (answer = option index)
@@ -285,7 +380,7 @@ export interface MemoryItem { id: number; kind: "misconception" | "preference" |
 
 // ---------- Settings & data ----------
 export interface Settings {
-  explanation_style: "simple" | "detailed" | "socratic";
+  explanation_style: "child" /* 1.12 */ | "simple" | "detailed" | "socratic";
   num_ctx: number; // 2048..32768, default 4096
   think_level: "low" | "medium" | "high";
   tts_enabled: boolean;
@@ -300,6 +395,7 @@ export interface Settings {
   /** 1.3: tutor language. "auto" mirrors the learner (English / Hinglish in Roman letters / Hindi in Devanagari).
    *  Code and programming terms always stay in English. Default "auto". */
   language: TutorLanguage;
+  low_memory?: boolean; // 1.10 smaller context, model freed a minute after use, no voice warm-up
 }
 export type TutorLanguage = "auto" | "english" | "hinglish" | "hindi";
 
@@ -493,3 +589,23 @@ export interface TraceFrame { left: { line: number; vars: Record<string, string>
 export interface VizTranslation { language: "english" | "hinglish" | "hindi"; steps: VizStep[]; source: "original" | "model"; label: "" | "AI-translated" }
 export interface VizSummary { id: string; title: string; template: string; engine: VizEngine; created_at: string }
 export interface VizJob { id: string; viz_id: string; status: "queued" | "running" | "done" | "failed" | "cancelled"; progress: number; message: string; render?: VizRender }
+
+// ---------- 1.11: health, features, undo ----------
+// Health.alerts: "backup_failed" | "disk_low"
+// GET /api/live, /api/ready (no token) ; GET /api/diagnostics -> Diagnostics ; DELETE /api/diagnostics/errors
+// POST /api/diagnostics/client-error {kind, screen, place} (names and code positions only)
+// GET /api/flags -> Flag[] ; PUT /api/flags/{name} {on} -> Flag[]
+// POST /api/viz/failed/{id}/retry -> VizJob ; DELETE /api/viz/failed/{id}
+// GET /api/notes?brief=1&limit&offset&q -> NoteTitle[] ; GET /api/notes/{id} -> Note
+// POST /api/notes/{id}/restore -> Note, POST /api/cards/{id}/restore (within a day of deleting)
+// GET /api/chat/sessions?limit&offset ; GET /api/chat/sessions/{id}/messages?limit&before (newest page first, each page in order)
+// POST /api/shutdown (start script). Creating requests accept an Idempotency-Key header. 429 answers carry Retry-After.
+export interface Flag { name: string; label: string; on: boolean }
+export interface Diagnostics {
+  uptime_s: number; alerts: string[]; last_backup: string | null; last_backup_hours: number | null; free_disk_gb: number; model_paused: boolean;
+  routes: { route: string; count: number; server_errors: number; p50_ms: number; p95_ms: number }[];
+  errors: { source: string; kind: string; place: string; count: number; first_seen: string; last_seen: string }[];
+  failed_jobs: { id: string; viz_id: string; reason: string; failed_at: string; quality: string; kind: string }[];
+  system: Record<string, string>;
+}
+export type NoteTitle = Omit<Note, "body">;

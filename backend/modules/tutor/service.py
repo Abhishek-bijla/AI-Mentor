@@ -71,7 +71,16 @@ class Learning:
             "voice_pitch": self.db.get_setting("voice_pitch", 1.0),
             "character": {**DEFAULT_CHARACTER, **self.db.get_setting("character", {})},
             "language": self.db.get_setting("language", "auto"),
+            "low_memory": self.db.get_setting("low_memory", False),
         }
+
+    def context_size(self) -> int:
+        """Low-memory mode caps the context, frees the model a minute after use and skips voice warm-up."""
+        n = int(self.db.get_setting("num_ctx", 4096))
+        return min(n, 3072) if self.db.get_setting("low_memory", False) else n
+
+    def keep_alive(self) -> str:
+        return "1m" if self.db.get_setting("low_memory", False) else "30m"
 
     # ---------------- exercises ----------------
     def _exercise(self, exercise_id: str) -> tuple[dict, Any]:
@@ -291,7 +300,7 @@ class Learning:
                 text = []
 
                 async def collect():
-                    async for ch in self.llm.stream_chat(messages, think=s["think_level"], num_ctx=s["num_ctx"],
+                    async for ch in self.llm.stream_chat(messages, think=s["think_level"], num_ctx=self.context_size(), keep_alive=self.keep_alive(),
                                                          format=schema):
                         if ch.kind == "content":
                             text.append(ch.text)

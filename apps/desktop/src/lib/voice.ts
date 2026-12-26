@@ -4,8 +4,10 @@
  *  - otherwise window.speechSynthesis restricted to voices with localService === true.
  * Network voices are never used.
  */
+import { SpeechChunker } from "./speechChunks";
+import { speakMath } from "./mathText";
 import { bandEnergies, CLOSED, smoothVisemes, visemesFrom, type Visemes } from "./lipsync";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { VOICE_PRESETS, type Settings, type VoiceCatalog, type VoicePreset } from "../api/contract";
 import { api, ApiError } from "../api/client";
 
@@ -64,10 +66,13 @@ export function applySlider<T extends Pick<Settings, "voice_preset" | "voice_rat
 export function cleanForSpeech(md: string): string {
   let t = md.replace(/\r\n?/g, "\n");
   t = t.replace(/(```|~~~)[\s\S]*?(\1|$)/g, "\n"); // fenced code blocks (unterminated too)
+  t = speakMath(t); // formulas -> words
   t = t.replace(/^(?: {4}|\t).*$/gm, ""); // indented code
   t = t.replace(/<[^>\n]+>/g, " "); // inline html tags
   t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1"); // images -> alt text
   t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1"); // links -> label
+  t = t.replace(/\[\d{1,2}(?:\s*,\s*\d{1,2})*\]|【[^】\n]*】/g, ""); // source marks
+  t = t.replace(/\p{Extended_Pictographic}\uFE0F?/gu, " "); // emoji
   t = t.replace(/`([^`\n]*)`/g, "$1"); // inline code -> text
   t = t.replace(/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/gm, (_m, h: string) => (/[.!?:…]$/.test(h) ? h : h + ".")); // headings become sentences
   t = t.replace(/^\s{0,3}>\s?/gm, ""); // blockquote markers
@@ -93,7 +98,7 @@ export function cleanForSpeech(md: string): string {
 export function splitSentences(text: string): string[] {
   return text
     .split(/\n+/)
-    .flatMap((line) => line.split(/(?<=[.!?…])\s+(?=\S)/))
+    .flatMap((line) => line.split(/(?<=[.!?…।])\s+(?=\S)/))
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -187,10 +192,41 @@ export function onSpeakingChange(l: SpeakingListener): () => void {
   };
 }
 
+// ---------- reading speed, pause, and what is being read ----------
+export const READ_SPEEDS = [0.9, 1, 1.15, 1.3, 1.5] as const;
+const SPEED_KEY = "mentoros.readSpeed";
+/** What the voice is saying now. `call` marks speech that belongs to a tutor call, which has its own controls. */
+export interface Reading { text: string; paused: boolean; speed: number; call: boolean }
+const storedSpeed = () => { try { const n = Number(localStorage.getItem(SPEED_KEY)); return READ_SPEEDS.find((x) => x === n) ?? 1.15; } catch { return 1.15; } };
+let reading: Reading = { text: "", paused: false, speed: storedSpeed(), call: false };
+const readingListeners = new Set<() => void>();
+const setReading = (next: Partial<Reading>) => { reading = { ...reading, ...next }; readingListeners.forEach((f) => f()); };
+export const useReading = () => useSyncExternalStore((f) => { readingListeners.add(f); return () => { readingListeners.delete(f); }; }, () => reading);
+
+/** Applies at once to the sentence being read, without changing the pitch, and to everything after it. */
+export function setReadSpeed(speed: number): void {
+  try { localStorage.setItem(SPEED_KEY, String(speed)); } catch { /* lasts until the page closes */ }
+  setReading({ speed });
+  if (currentAudio) currentAudio.playbackRate = speed / currentClipSpeed;
+}
+export function pauseReading(): void {
+  if (!speakingNow || reading.paused) return;
+  setReading({ paused: true });
+  currentAudio?.pause();
+  if (hasSpeechSynthesis()) window.speechSynthesis.pause();
+}
+export function resumeReading(): void {
+  if (!reading.paused) return;
+  setReading({ paused: false });
+  void currentAudio?.play().catch(() => stop());
+  if (hasSpeechSynthesis()) window.speechSynthesis.resume();
+}
+
 export type SpeakResult = { engine: "kokoro" | "piper" | "browser" | "none"; detail?: string; stopped?: boolean };
 
 let generation = 0;
 let currentAudio: HTMLAudioElement | null = null;
+let currentClipSpeed = 1; // the speed the clip was made with
 let currentUrl: string | null = null;
 let currentAbort: AbortController | null = null;
 let finishCurrent: (() => void) | null = null;
@@ -215,7 +251,8 @@ export function stop(): void {
   releaseAudio();
   finishCurrent?.();
   finishCurrent = null;
-  if (hasSpeechSynthesis()) window.speechSynthesis.cancel();
+  if (hasSpeechSynthesis()) { window.speechSynthesis.cancel(); if (reading.paused) window.speechSynthesis.resume(); }
+  if (reading.text || reading.paused) setReading({ text: "", paused: false });
   setSpeaking(false);
 }
 
@@ -244,23 +281,36 @@ function sharedContext(): AudioContext | null {
 /** Voice clarity chain for laptop speakers: low-cut → presence lift → gentle compressor. Returns [input, output]. */
 export function voiceChain(ctx: BaseAudioContext): [AudioNode, AudioNode] {
   const hp = ctx.createBiquadFilter();
-  hp.type = "highpass"; hp.frequency.value = 85; hp.Q.value = 0.7; // rumble/boom from small speakers
+  hp.type = "highpass"; hp.frequency.value = 110; hp.Q.value = 0.7; // rumble/boom from small speakers
   const presence = ctx.createBiquadFilter();
   presence.type = "peaking"; presence.frequency.value = 3200; presence.Q.value = 1.0; presence.gain.value = 2.5; // consonant clarity
   const warmth = ctx.createBiquadFilter();
-  warmth.type = "lowshelf"; warmth.frequency.value = 220; warmth.gain.value = 1.0;
+  warmth.type = "lowshelf"; warmth.frequency.value = 220; warmth.gain.value = -1.5; // less weight, so the voice sounds lighter
+  const air = ctx.createBiquadFilter();
+  air.type = "highshelf"; air.frequency.value = 7000; air.gain.value = 2; // a little openness, so the voice sounds close and clear
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -22; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.004; comp.release.value = 0.15;
-  hp.connect(warmth).connect(presence).connect(comp);
+  hp.connect(warmth).connect(presence).connect(air).connect(comp);
   return [hp, comp];
 }
 
-function playBlob(blob: Blob, playback?: Playback): Promise<void> {
+interface Clip { blob: Blob; speed: number }
+/** Makes one piece of speech at the chosen speed. A later speed change is applied while it plays. */
+function makeClip(text: string, voiceId: string, rate: number, signal: AbortSignal): Promise<Clip> {
+  const speed = reading.speed;
+  return api.speak({ text, voice_id: voiceId, rate: Math.min(2, Math.max(0.5, rate * speed)) }, signal).then((blob) => ({ blob, speed }));
+}
+
+function playClip({ blob, speed }: Clip, text: string, playback?: Playback): Promise<void> {
   return new Promise((resolve, reject) => {
     releaseAudio();
+    setReading({ text, call: playback != null });
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     currentAudio = audio;
+    currentClipSpeed = speed;
+    audio.preservesPitch = true;
+    audio.playbackRate = reading.speed / speed;
     currentUrl = url;
     let frame = 0;
     let source: MediaElementAudioSourceNode | undefined;
@@ -322,6 +372,7 @@ function playBlob(blob: Blob, playback?: Playback): Promise<void> {
     };
     audio.onerror = failed;
     audio.onplaying = () => playback?.onPlay?.();
+    if (reading.paused) return; // paused between two sentences: resumeReading() starts this one
     const p = audio.play();
     if (p && typeof p.catch === "function") p.catch(failed);
   });
@@ -410,19 +461,52 @@ export function piperSegments(sentences: string[], voiceOf: (s: string) => strin
   return out;
 }
 
-async function speakLocal(segments: { text: string; voiceId: string }[], rate: number, gen: number, onStart: () => void, playback?: Playback): Promise<void> {
+interface Segment { text: string; voiceId: string }
+interface Plan { engine: "kokoro" | "piper"; segments: Segment[]; missingHindi: boolean }
+
+/** Which installed voice says each part of `clean`; null when only a browser voice can. */
+function planVoices(clean: string, v: VoiceSettings, catalog: VoiceCatalog | null, quickStart: boolean): Plan | null {
+  const kokoro = catalog?.kokoro;
+  const chosenKokoro = kokoro?.voices.find((voice) => voice.id === v.voice_id);
+  const useKokoro = kokoro?.available && (v.voice_engine === "kokoro" || (v.voice_engine === "auto" && (chosenKokoro || !v.voice_id)));
+  const usePiper = v.voice_engine === "piper" || (v.voice_engine !== "browser" && catalog?.piper.available === true);
+  const sentences = splitSentences(clean);
+  // Hindi Kokoro voices exist only when the local pack has them (backend filters the catalog).
+  const hindiKokoro = useKokoro
+    ? (chosenKokoro?.language === "hi" ? chosenKokoro : kokoro?.voices.find((voice) => voice.language === "hi"))
+    : undefined;
+  if (!usePiper && !(useKokoro && (hindiKokoro || !sentences.some(isDevanagari)))) return null;
+  const defaultKokoro = (chosenKokoro && chosenKokoro.language !== "hi" ? chosenKokoro : undefined)
+    ?? kokoro?.voices.find((voice) => voice.language !== "hi") ?? chosenKokoro;
+  let missingHindi = false;
+  const voiceOf = (s: string) => {
+    if (useKokoro && hindiKokoro && isDevanagari(s)) return hindiKokoro.id; // Hindi text → Hindi Kokoro voice
+    if (useKokoro && defaultKokoro && !isDevanagari(s)) return defaultKokoro.id;
+    const p = pickVoiceForSentence(s, v, catalog, []);
+    if (p.missingHindiPiper) missingHindi = true;
+    return p.piperVoice;
+  };
+  const budget = useKokoro ? 360 : PIPER_MAX_CHARS;
+  const segments = quickStart
+    ? [...piperSegments(sentences.slice(0, 1), voiceOf, Math.min(180, budget)), ...piperSegments(sentences.slice(1), voiceOf, budget)]
+    : piperSegments(sentences, voiceOf, budget);
+  const engine = segments.some((x) => x.voiceId.startsWith("kokoro-")) ? "kokoro" : "piper";
+  return { engine, segments, missingHindi };
+}
+
+async function speakLocal(segments: Segment[], rate: number, gen: number, onStart: () => void, playback?: Playback): Promise<void> {
   const ctrl = new AbortController();
   currentAbort = ctrl;
-  const fetchSeg = (sg: { text: string; voiceId: string }) => api.speak({ text: sg.text, voice_id: sg.voiceId, rate }, ctrl.signal);
-  let next: Promise<Blob> | null = fetchSeg(segments[0]);
+  const fetchSeg = (sg: Segment) => makeClip(sg.text, sg.voiceId, rate, ctrl.signal);
+  let next: Promise<Clip> | null = fetchSeg(segments[0]);
   for (let i = 0; i < segments.length; i++) {
-    const blob: Blob = await next!;
+    const clip: Clip = await next!;
     if (gen !== generation) return;
     // Prefetch the next segment while this one plays.
     next = i + 1 < segments.length ? fetchSeg(segments[i + 1]) : null;
     next?.catch(() => {}); // surfaced when awaited
     onStart();
-    await playBlob(blob, playback);
+    await playClip(clip, segments[i].text, playback);
     if (gen !== generation) return;
   }
 }
@@ -447,7 +531,8 @@ function speakBrowser(sentences: string[], v: VoiceSettings, gen: number): Promi
       const u = new SpeechSynthesisUtterance(s);
       u.voice = voice;
       u.lang = voice.lang;
-      u.rate = v.voice_rate;
+      u.rate = Math.min(2, v.voice_rate * reading.speed);
+      u.onstart = () => { if (gen === generation) setReading({ text: s }); };
       u.pitch = v.voice_pitch;
       u.onend = finish;
       u.onerror = finish;
@@ -467,7 +552,7 @@ export async function speak(text: string, settings: Partial<Settings> | null | u
   try {
     return await speakInner(text, settings, gen, playback);
   } finally {
-    if (gen === generation) setSpeaking(false);
+    if (gen === generation) { setReading({ text: "", paused: false }); setSpeaking(false); }
   }
 }
 
@@ -477,43 +562,20 @@ async function speakInner(text: string, settings: Partial<Settings> | null | und
   if (!clean) return { engine: "none", detail: "Nothing to read." };
   const catalog = v.voice_engine === "browser" ? null : await voiceCatalog();
   if (gen !== generation) return { engine: "none", stopped: true };
-  const kokoro = catalog?.kokoro;
-  const chosenKokoro = kokoro?.voices.find((voice) => voice.id === v.voice_id);
-  const useKokoro = kokoro?.available && (v.voice_engine === "kokoro"
-    || (v.voice_engine === "auto" && (chosenKokoro || (!v.voice_id && v.language === "english"))));
-  const usePiper = v.voice_engine === "piper" || (v.voice_engine !== "browser" && catalog?.piper.available === true);
   const sentences = splitSentences(clean);
   let fallbackNote: string | undefined;
-  // Hindi Kokoro voices exist only when the local pack has them (backend filters the catalog).
-  const hindiKokoro = useKokoro
-    ? (chosenKokoro?.language === "hi" ? chosenKokoro : kokoro?.voices.find((voice) => voice.language === "hi"))
-    : undefined;
-  if (usePiper || (useKokoro && (hindiKokoro || !sentences.some(isDevanagari)))) {
-    const defaultKokoro = (chosenKokoro && chosenKokoro.language !== "hi" ? chosenKokoro : undefined)
-      ?? kokoro?.voices.find((voice) => voice.language !== "hi") ?? chosenKokoro;
-    const neuralEngine = useKokoro && defaultKokoro && sentences.some((s) => !isDevanagari(s)) ? "kokoro" : "piper";
+  const plan = planVoices(clean, v, catalog, playback != null);
+  if (plan) {
     let started = false;
-    let missingHindi = false;
-    const voiceOf = (s: string) => {
-      if (useKokoro && hindiKokoro && isDevanagari(s)) return hindiKokoro.id; // Hindi text → Hindi Kokoro voice
-      if (useKokoro && defaultKokoro && !isDevanagari(s)) return defaultKokoro.id;
-      const p = pickVoiceForSentence(s, v, catalog, []);
-      if (p.missingHindiPiper) missingHindi = true;
-      return p.piperVoice;
-    };
     try {
       playback?.onLevel(0);
-      const budget = useKokoro ? 360 : PIPER_MAX_CHARS;
-      const segments = playback
-        ? [...piperSegments(sentences.slice(0, 1), voiceOf, Math.min(180, budget)), ...piperSegments(sentences.slice(1), voiceOf, budget)]
-        : piperSegments(sentences, voiceOf, budget);
-      await speakLocal(segments, v.voice_rate, gen, () => { started = true; }, playback);
-      return { engine: neuralEngine, stopped: gen !== generation, detail: missingHindi ? HINDI_VOICE_NOTE : undefined };
+      await speakLocal(plan.segments, v.voice_rate, gen, () => { started = true; }, playback);
+      return { engine: plan.engine, stopped: gen !== generation, detail: plan.missingHindi ? HINDI_VOICE_NOTE : undefined };
     } catch (e) {
-      if ((e as Error)?.name === "AbortError" || gen !== generation) return { engine: neuralEngine, stopped: true };
+      if ((e as Error)?.name === "AbortError" || gen !== generation) return { engine: plan.engine, stopped: true };
       if (!started && e instanceof ApiError && e.code === "voice_unavailable") {
         resetVoiceCache();
-        fallbackNote = neuralEngine === "piper"
+        fallbackNote = plan.engine === "piper"
           ? "Piper is not installed; using an on-device browser voice."
           : "Kokoro is unavailable; using an on-device browser voice.";
       } else throw e;
@@ -528,4 +590,109 @@ async function speakInner(text: string, settings: Partial<Settings> | null | und
   playback?.onVisemes?.(null);
   const r = await speakBrowser(sentences, v, gen);
   return fallbackNote && r.engine === "browser" ? { ...r, detail: fallbackNote + (r.detail ? " " + r.detail : "") } : r;
+}
+
+// ---------- speaking while the answer is still being written ----------
+
+export interface LiveSpeech {
+  /** Give the whole answer so far. Finished sentences are spoken in order. Returns how many new pieces were found. */
+  push(fullText: string): number;
+  /** Say something that is not part of the answer, such as "let me think". */
+  aside(text: string): void;
+  /** The answer is complete. Resolves when the last word has been spoken or speech was stopped. */
+  finish(fullText?: string): Promise<{ detail?: string; stopped: boolean }>;
+}
+
+/** Speaks a growing answer and prepares the next piece while one plays. stop() ends it.
+ * In a call it starts with the first sentence. With `hold`, the learner sees the whole text first: the opening is prepared
+ * while the answer is written, and reading starts from the top as soon as the text is complete. */
+export function liveSpeech(settings: Partial<Settings> | null | undefined, playback?: Playback, { hold = false } = {}): LiveSpeech {
+  stop();
+  const gen = generation;
+  const v = voiceSettingsOf(settings);
+  const chunker = new SpeechChunker();
+  const ctrl = new AbortController();
+  currentAbort = ctrl;
+  interface Item { text: string; voiceId?: string; aside: boolean; clip?: Promise<Clip> }
+  const items: Item[] = [];
+  let closed = false;
+  let detail: string | undefined;
+  let wake: (() => void) | null = null;
+  const notify = () => { const w = wake; wake = null; w?.(); };
+  const prepare = (item: Item | undefined) => {
+    if (!item || item.voiceId === undefined || item.clip || ctrl.signal.aborted) return;
+    item.clip = makeClip(item.text, item.voiceId, v.voice_rate, ctrl.signal);
+    item.clip.catch(() => {}); // surfaced when awaited
+  };
+  let adding: Promise<void> = Promise.resolve();
+  const add = (text: string, aside: boolean) => {
+    adding = adding.then(async () => {
+      const clean = cleanForSpeech(text);
+      if (!clean) return;
+      const plan = planVoices(clean, v, v.voice_engine === "browser" ? null : await voiceCatalog(), false);
+      if (plan?.missingHindi) detail = HINDI_VOICE_NOTE;
+      items.push(...(plan ? plan.segments.map((x) => ({ text: x.text, voiceId: x.voiceId, aside })) : [{ text: clean, aside }]));
+      prepare(items[0]);
+      notify();
+    });
+  };
+  const run = (async () => {
+    while (gen === generation) {
+      const item = hold && !closed ? undefined : items.shift();
+      if (!item) {
+        if (closed) break;
+        await new Promise<void>((resolve) => { wake = resolve; ctrl.signal.addEventListener("abort", () => resolve(), { once: true }); });
+        continue;
+      }
+      let clip: Clip | null = null;
+      try {
+        prepare(item);
+        clip = item.clip ? await item.clip : null;
+      } catch (e) {
+        if (gen !== generation) break;
+        if (!(e instanceof ApiError && e.code === "voice_unavailable")) throw e;
+        resetVoiceCache();
+        detail = "The offline voice is unavailable; using an on-device browser voice.";
+      }
+      if (gen !== generation) break;
+      prepare(items[0]);
+      setSpeaking(true);
+      if (clip) await playClip(clip, item.text, playback && item.aside ? { ...playback, onPlay: undefined } : playback);
+      else {
+        playback?.onLevel(null);
+        const said = await speakBrowser(splitSentences(item.text), v, gen);
+        if (said.engine === "browser") playback?.onPlay?.();
+        detail = said.detail ?? detail;
+      }
+      if (gen === generation && !items.length) { setReading({ text: "", paused: false }); setSpeaking(false); }
+    }
+  })().finally(() => {
+    if (gen !== generation) return;
+    setSpeaking(false);
+    currentAbort = null;
+  });
+  run.catch(() => {}); // reported by finish()
+  return {
+    push(fullText) {
+      const pieces = chunker.push(fullText);
+      pieces.forEach((p) => add(p, false));
+      return pieces.length;
+    },
+    aside(text) { add(text, true); },
+    async finish(fullText) {
+      if (fullText) chunker.flush(fullText).forEach((p) => add(p, false));
+      await adding;
+      closed = true;
+      notify();
+      await run;
+      return { detail, stopped: gen !== generation };
+    },
+  };
+}
+
+/** True while the tutor's voice is playing. */
+export function useSpeaking(): boolean {
+  const [now, setNow] = useState(isSpeaking());
+  useEffect(() => onSpeakingChange(setNow), []);
+  return now;
 }

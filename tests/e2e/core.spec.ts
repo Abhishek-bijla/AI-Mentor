@@ -16,6 +16,7 @@ test("core learning loop: skill → lesson → attempt → verified XP, no exter
   const external = guardOffline(page, baseURL!);
   await page.goto("/");
   if (!REAL) await expect(page.getByTestId("fixture-banner")).toBeVisible();
+  await page.getByTestId("nav-skills").click();
   await expect(page.getByTestId("welcome")).toBeVisible();
 
   await page.getByTestId("skill-py.basics").click();

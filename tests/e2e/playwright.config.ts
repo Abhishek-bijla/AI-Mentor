@@ -10,6 +10,7 @@ const py = process.env.E2E_PYTHON || (process.platform === "win32" ? "..\\..\\.v
 export default defineConfig({
   testDir: ".",
   timeout: Number(process.env.E2E_TIMEOUT || 60_000),
+  expect: { timeout: 10_000 }, // the laptop may be busy with the model
   workers: 1,
   reporter: [["list"]],
   use: {

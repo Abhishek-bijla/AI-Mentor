@@ -122,6 +122,75 @@ MIGRATIONS: list[str] = [
         kind TEXT NOT NULL, quality TEXT NOT NULL, file TEXT NOT NULL, created_at TEXT NOT NULL
     );
     """,
+    # 3 — resumable lessons, evidence by kind, lesson reviews, page provenance (adds only; older code ignores these)
+    """
+    CREATE TABLE lesson_state (
+        user_id INTEGER NOT NULL, lesson_id TEXT NOT NULL, version INTEGER NOT NULL, state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL, PRIMARY KEY (user_id, lesson_id)
+    );
+    CREATE TABLE lesson_state_recovery (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, lesson_id TEXT NOT NULL, state_json TEXT NOT NULL,
+        saved_at TEXT NOT NULL
+    );
+    CREATE TABLE lesson_evidence (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, lesson_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('exposure','reviewed','assisted','independent','recall')),
+        problem_key TEXT NOT NULL, first_error TEXT, created_at TEXT NOT NULL,
+        UNIQUE (user_id, lesson_id, problem_key)
+    );
+    CREATE TABLE lesson_reviews (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, lesson_id TEXT NOT NULL, due_at TEXT NOT NULL,
+        interval_index INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
+        completed_at TEXT
+    );
+    CREATE INDEX lesson_review_due ON lesson_reviews(user_id, status, due_at);
+    CREATE TABLE document_pages (
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, page INTEGER NOT NULL,
+        printed TEXT, heading TEXT, quality TEXT NOT NULL, PRIMARY KEY (document_id, page)
+    );
+    CREATE TABLE document_info (
+        document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE, sha256 TEXT NOT NULL, edition TEXT
+    );
+    CREATE TABLE chunk_offsets (
+        chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE, start INTEGER NOT NULL, stop INTEGER NOT NULL
+    );
+    """,
+    # 4: notes, flashcards, timed exams and the study plan
+    """
+    CREATE TABLE notes (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, lesson_id TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE flashcards (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, due_at TEXT NOT NULL,
+        interval_index INTEGER NOT NULL, reviews INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE exams (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, started_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+        finished_at TEXT, state_json TEXT NOT NULL
+    );
+    CREATE TABLE study_plan (user_id INTEGER PRIMARY KEY, plan_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+    """,
+    # 5: indexes for queries that read whole tables, undo for notes and cards, local error counts, failed background jobs
+    """
+    CREATE INDEX messages_session ON messages(session_id, id);
+    CREATE INDEX messages_created ON messages(created_at);
+    CREATE INDEX sessions_recent ON sessions(user_id, updated_at);
+    CREATE INDEX chunks_page ON chunks(document_id, page, idx);
+    CREATE INDEX notes_recent ON notes(user_id, updated_at, id);
+    CREATE INDEX flashcards_due ON flashcards(user_id, due_at, id);
+    CREATE INDEX error_events_attempt ON error_events(attempt_id);
+    CREATE INDEX viz_renders_viz ON viz_renders(viz_id);
+    ALTER TABLE notes ADD COLUMN deleted_at TEXT;
+    ALTER TABLE flashcards ADD COLUMN deleted_at TEXT;
+    CREATE TABLE app_errors (
+        fingerprint TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, place TEXT NOT NULL, count INTEGER NOT NULL,
+        first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, last_request_id TEXT NOT NULL
+    );
+    CREATE TABLE failed_jobs (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, params_json TEXT NOT NULL, reason TEXT NOT NULL, failed_at TEXT NOT NULL
+    );
+    """,
 ]
 
 USER_ID = 1  # single local learner
@@ -146,6 +215,8 @@ class Database:
             current = row["version"] if row else 0
             if row is None:
                 self.conn.execute("INSERT INTO schema_version VALUES (0)")
+            if 0 < current < len(MIGRATIONS):
+                self._backup_before_upgrade(current)
             for i, sql in enumerate(MIGRATIONS[current:], start=current + 1):
                 self.conn.execute("BEGIN")
                 try:
@@ -159,6 +230,29 @@ class Database:
             if not self.conn.execute("SELECT 1 FROM users WHERE id = ?", (USER_ID,)).fetchone():
                 self.conn.execute("INSERT INTO users VALUES (?, ?, ?)", (USER_ID, "Learner", iso(utcnow())))
             return len(MIGRATIONS)
+
+    def _backup_before_upgrade(self, version: int) -> None:
+        """Copy the profile before changing its schema. The copy is listed in Settings and can be restored there."""
+        if self.path == ":memory:":
+            return
+        folder = Path(self.path).parent / "backups"
+        folder.mkdir(exist_ok=True)
+        dest = folder / f"mentoros-before-upgrade-v{version}-{utcnow().strftime('%Y%m%d-%H%M%S')}.db"
+        self.copy_to(dest)
+
+    def copy_to(self, dest: Path) -> None:
+        """Write a consistent copy. It reads through its own connection, so requests carry on meanwhile. The copy gets its real
+        name only when it is complete, so a crash can't leave half a backup behind."""
+        part = dest.with_suffix(".part")
+        source = self.conn if self.path == ":memory:" else sqlite3.connect(self.path)
+        target = sqlite3.connect(str(part))
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            if source is not self.conn:
+                source.close()
+        part.replace(dest)
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
@@ -185,6 +279,10 @@ class Database:
 
     def close(self) -> None:
         with self._lock:
+            try:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass  # already closed, or another program holds the file
             self.conn.close()
 
     # settings helpers

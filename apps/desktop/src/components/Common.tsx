@@ -1,8 +1,13 @@
 import type { Diagnosis, TestResult, XpEvent } from "../api/contract";
 
-export function ErrorBox({ error }: { error: string | null | undefined }) {
+export function ErrorBox({ error, retry }: { error: string | null | undefined; retry?: () => void }) {
   if (!error) return null;
-  return <div className="error-box" role="alert">{error}</div>;
+  return <div className="error-box" role="alert">{error} {retry ? <button type="button" className="text" onClick={retry}>Try again</button> : null}</div>;
+}
+
+/** Grey lines in the shape of what is loading, so the page doesn't jump when it arrives. */
+export function Skeleton({ lines = 3, label = "Loading" }: { lines?: number; label?: string }) {
+  return <div className="skeleton" role="status"><span className="sr-only">{label}</span>{Array.from({ length: lines }, (_, i) => <i key={i} aria-hidden="true" />)}</div>;
 }
 
 export function Spinner({ label }: { label: string }) {

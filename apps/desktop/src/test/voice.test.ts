@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VOICE_PRESETS, type Settings } from "../api/contract";
 import {
+  setReadSpeed,
   applyPreset,
   applySlider,
   chunkText,
@@ -86,6 +87,7 @@ describe("speak()", () => {
   const netVoice = { name: "Cloud B", voiceURI: "b", lang: "en-US", localService: false, default: false };
   beforeEach(() => {
     spoken.length = 0;
+    setReadSpeed(1);
     resetVoiceCache();
     class Utt {
       text: string; rate = 1; pitch = 1; voice: unknown = null; lang = "";

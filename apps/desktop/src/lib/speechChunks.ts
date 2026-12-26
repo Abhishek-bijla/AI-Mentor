@@ -4,6 +4,7 @@
 // Sentence end: . ! ? । followed by space/newline (optionally after a closing quote/bracket), or a blank line.
 const BOUNDARY = /[.!?।](?:["'”’)\]]+)?(?=\s)|\n\s*\n/g;
 const FIRST_MIN = 12; // a first chunk can be short: speak "Sure!" / "Haan, bilkul." right away
+const SECOND_MIN = 24; // the second is made while the first plays, so it must be short too
 const NEXT_MIN = 60; // later chunks gather a few sentences (fewer voice requests, smoother speech)
 const FIRST_CLAUSE = 64;
 const LONG_CLAUSE = 160; // a very long sentence may be split at a comma/semicolon instead
@@ -24,7 +25,7 @@ export class SpeechChunker {
     const out: string[] = [];
     for (;;) {
       const rest = text.slice(this.consumed);
-      const min = this.count === 0 ? FIRST_MIN : NEXT_MIN;
+      const min = this.count === 0 ? FIRST_MIN : this.count === 1 ? SECOND_MIN : NEXT_MIN;
       let cut = -1;
       BOUNDARY.lastIndex = 0;
       for (let m = BOUNDARY.exec(rest); m; m = BOUNDARY.exec(rest)) {

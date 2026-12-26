@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import re
 import threading
+import unicodedata
 import wave
 import zipfile
 from importlib.util import find_spec
@@ -11,7 +12,10 @@ from pathlib import Path
 
 from .piper import VoiceError
 
+# A voice made here by mixing two voices of the local pack: Heart's warmth with some of Bella's liveliness.
+BLENDS = {"mix_aiko": (("af_heart", 0.6), ("af_bella", 0.4))}
 VOICES = {
+    "kokoro-aiko": ("Aiko · sweet and lively", "mix_aiko", "en-us"),
     "kokoro-heart": ("Heart · warm", "af_heart", "en-us"),
     "kokoro-bella": ("Bella · expressive", "af_bella", "en-us"),
     "kokoro-nova": ("Nova · clear", "af_nova", "en-us"),
@@ -26,6 +30,10 @@ VOICES = {
     "kokoro-hindi-omega": ("Omega · Hindi", "hm_omega", "hi"),
     "kokoro-hindi-psi": ("Psi · Hindi", "hm_psi", "hi"),
 }
+
+
+# English words inside a Hindi sentence come back marked "(en)…(hi)". Left in, the voice reads the marks out loud.
+_LANGUAGE_MARK = re.compile(r"\([a-z]{2,3}(?:-[a-z]+)?\)")
 
 
 class KokoroVoice:
@@ -55,10 +63,14 @@ class KokoroVoice:
         self._pack_cache = (mtime, names)
         return names
 
+    @staticmethod
+    def _parts(name: str) -> list[str]:
+        return [part for part, _ in BLENDS.get(name, ((name, 1.0),))]
+
     def usable_voices(self) -> dict:
         """Curated voices that this installation can actually speak (unknown pack format → English set only)."""
         pack = self.pack_voices()
-        return {k: v for k, v in VOICES.items() if (v[1] in pack if pack else v[2] != "hi")}
+        return {k: v for k, v in VOICES.items() if (all(name in pack for name in self._parts(v[1])) if pack else v[2] != "hi")}
 
     def catalog(self) -> dict:
         available = self.available()
@@ -117,10 +129,18 @@ class KokoroVoice:
                     engine = Kokoro.from_session(session, str(self.voice_path))
                     # Load the curated voices into memory so Windows can release the pack file.
                     with engine.voices as voice_pack:
-                        engine.voices = {name: voice_pack[name] for _, name, _ in self.usable_voices().values()}
+                        engine.voices = {name: sum(voice_pack[part] * share for part, share in BLENDS[name]) if name in BLENDS else voice_pack[name]
+                                         for _, name, _ in self.usable_voices().values()}
                     self._engine = engine
                 self._engine.sess.speech_rate = rate
-                samples, sample_rate = self._engine.create(clean, voice, speed=rate, lang=language)
+                if language == "hi":
+                    spoken = _LANGUAGE_MARK.sub("", self._engine.tokenizer.phonemize(clean, language))
+                    spoken = unicodedata.normalize("NFD", spoken).strip()
+                    if not spoken:
+                        raise ValueError("nothing pronounceable")
+                    samples, sample_rate = self._engine.create(spoken, voice, speed=rate, lang=language, is_phonemes=True)
+                else:
+                    samples, sample_rate = self._engine.create(clean, voice, speed=rate, lang=language)
 
             pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2")
             output = io.BytesIO()

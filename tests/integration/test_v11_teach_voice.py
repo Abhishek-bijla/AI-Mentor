@@ -130,8 +130,8 @@ def test_language_and_natural_conversation(make_client):
     assert client.get("/api/settings").json()["language"] == "auto"
     stream(client, {"message": "loop kaise kaam karta hai?", "use_documents": False})
     system = app.state.llm.calls[-1]["messages"][0]["content"]
-    assert "same language and style the learner uses" in system and "Hinglish" in system
-    assert "natural, warm and direct" in system and "Great question" in system  # told NOT to use filler
+    assert "Always reply in natural, friendly Hinglish" in system  # "auto" follows the question
+    assert "Answer the question I actually asked in the first few lines" in system
     for lang, marker in [("hinglish", "Roman letters"), ("hindi", "Devanagari"), ("english", "simple English")]:
         assert client.put("/api/settings", json={"language": lang}).json()["language"] == lang
         stream(client, {"message": "hi", "use_documents": False})

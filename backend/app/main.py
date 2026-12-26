@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 import hmac
 import logging
 import json
+import math
+import os
 import shutil
 import sqlite3
 import time
@@ -13,21 +15,25 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from anyio import CancelScope
-from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi import FastAPI, File, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from app import chat, ops, study, tracing
 from app.config import Config
-from app.db import USER_ID, Database, iso, utcnow
+from app.chat import rows
+from app.db import MIGRATIONS, USER_ID, Database, iso, utcnow
 from modules.avatar import MAX_AVATAR_BYTES, AvatarError, AvatarStore
 from modules.game import engine
+from modules.lessons.service import LessonProblem, Lessons
+from modules.study import today
+from modules.study.service import Study
 from modules.llm.base import GenerationQueue, LLMError
 from modules.llm.fixture import FixtureLLM
 from modules.llm.ollama import OllamaLLM
 from modules.minipy.interpreter import Interpreter
 from modules.rag.library import Library, LibraryError, validate_quiz_question
-from modules.tutor import prompts
+from modules.tutor import pipeline, prompts, tools
 from modules.tutor.content import seed
 from modules.tutor.service import ApiProblem, Learning
 from modules.voice.kokoro import KokoroVoice
@@ -39,17 +45,21 @@ from modules.viz.service import VizProblem, VizService
 API_VERSION = "1"
 DOCUMENT_IMPORT_PATH = "/api/documents/import"
 AVATAR_MODEL_PATH = "/api/avatar/model"
+OPEN_PATHS = {"/api/health", "/api/live", "/api/ready"}  # no learner data in these
 
-_EXPECTED_SCHEMA: dict[str, str] | None = None
+
+
+def _expected_schema() -> dict[str, str]:
+    ref = Database(":memory:")
+    try:
+        return {r["name"]: r["type"] for r in ref.q("SELECT name, type FROM sqlite_master")}
+    finally:
+        ref.close()
 
 
 def validate_backup(path: Path) -> str | None:
     """Reject anything that isn't a MentorOS database with exactly our schema (no extra triggers/views/tables)."""
-    global _EXPECTED_SCHEMA
-    if _EXPECTED_SCHEMA is None:
-        ref = Database(":memory:")
-        _EXPECTED_SCHEMA = {r["name"]: r["type"] for r in ref.q("SELECT name, type FROM sqlite_master")}
-        ref.close()
+    expected = _expected_schema()
     try:
         c = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
@@ -57,7 +67,7 @@ def validate_backup(path: Path) -> str | None:
             if c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 return "the file is damaged"
             found = {n: t for n, t in c.execute("SELECT name, type FROM sqlite_master")}
-            extra = sorted(n for n, t in found.items() if _EXPECTED_SCHEMA.get(n) != t)
+            extra = sorted(n for n, t in found.items() if expected.get(n) != t)
             if extra:
                 return "unexpected database objects: " + ", ".join(extra[:5])
             for (v,) in c.execute("SELECT value FROM settings"):
@@ -78,22 +88,6 @@ class AttemptReq(BaseModel):
     duration_ms: int = Field(ge=0)
 
 
-class TeachReq(BaseModel):
-    document_id: str = Field(max_length=64)
-    page: int = Field(ge=1)
-
-
-class ChatReq(BaseModel):
-    session_id: int | None = None
-    message: str = Field(min_length=1, max_length=8000)
-    role: Literal["teacher", "analyst", "examiner", "planner", "memory", "coach", "friend"] = "friend"
-    skill_id: str | None = None
-    exercise_id: str | None = None
-    use_documents: bool = False
-    document_ids: list[str] | None = Field(default=None, max_length=50)
-    teach: TeachReq | None = None
-
-
 class ReviewReq(BaseModel):
     review_id: int
     answer: str = Field(max_length=20000)
@@ -112,7 +106,7 @@ class MemoryReq(BaseModel):
 
 
 class SettingsReq(BaseModel):
-    explanation_style: Literal["simple", "detailed", "socratic"] | None = None
+    explanation_style: Literal["child", "simple", "detailed", "socratic"] | None = None
     num_ctx: int | None = Field(default=None, ge=2048, le=32768)
     think_level: Literal["low", "medium", "high"] | None = None
     tts_enabled: bool | None = None
@@ -125,6 +119,7 @@ class SettingsReq(BaseModel):
     voice_pitch: float | None = Field(default=None, ge=0.0, le=2.0)
     character: CharacterReq | None = None
     language: Literal["auto", "english", "hinglish", "hindi"] | None = None
+    low_memory: bool | None = None
 
 
 HEX = r"^#[0-9a-fA-F]{6}$"
@@ -178,6 +173,16 @@ class ClockReq(BaseModel):
     reset: bool = False
 
 
+class ClientErrorReq(BaseModel):
+    kind: str = Field(pattern=r"^[A-Za-z]{1,60}$")
+    screen: str = Field(default="", pattern=r"^[a-z0-9]{0,20}$")
+    place: str = Field(default="", pattern=r"^[A-Za-z0-9_.:-]{0,120}$")
+
+
+class FlagReq(BaseModel):
+    on: bool
+
+
 class RestoreReq(BaseModel):
     name: str
 
@@ -204,11 +209,16 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     queue = GenerationQueue()
     learning = Learning(db, llm, queue)
     library = Library(db, cfg.data_dir, cfg.max_upload_bytes)
+    lessons = Lessons(db)
     piper = Piper(cfg.data_dir)
     avatar = AvatarStore(cfg.data_dir)
     kokoro = KokoroVoice(cfg.data_dir)
     stt = SpeechToText(cfg.data_dir, factory=stt_factory)
     viz = VizService(db, learning, queue, cfg.data_dir)
+
+    study_tools = Study(db, lessons)
+    events, metrics, limiter, repeats = ops.EventLog(cfg.data_dir / "logs"), ops.Metrics(), ops.RateLimiter(), ops.Repeats()
+    tracer = tracing.provider(cfg.data_dir / "logs")
 
     hooks: dict[str, list] = {"start": [], "stop": []}
 
@@ -223,22 +233,25 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
                 await fn()
 
     app = FastAPI(title="MentorOS", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None,
-                  lifespan=lifespan)
+                  lifespan=lifespan, telemetry=tracing.fastapi_options(tracer))
     app.state.cfg, app.state.db, app.state.llm, app.state.queue = cfg, db, llm, queue
     app.state.learning, app.state.library = learning, library
 
-    auto_every = float(__import__("os").environ.get("MENTOROS_AUTOBACKUP_SECONDS", "3600"))
+    auto_every = float(os.environ.get("MENTOROS_AUTOBACKUP_SECONDS", "3600"))
+    app.state.backup_state = {"ok": True, "detail": ""}
 
     def auto_backup(keep: int = 24) -> Path | None:
         bdir = cfg.data_dir / "backups"
         autos = sorted(bdir.glob("auto-*.db"))
         if autos and time.time() - autos[-1].stat().st_mtime < auto_every * 0.9:
             return None
+        if shutil.disk_usage(bdir).free < cfg.db_path.stat().st_size + 200_000_000:
+            raise OSError("not enough free disk space")
         dest = bdir / f"auto-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.db"
-        with db._lock:
-            target = sqlite3.connect(str(dest))
-            db.conn.backup(target)
-            target.close()
+        db.copy_to(dest)
+        if problem := validate_backup(dest):  # a copy that can't be restored is not a backup
+            dest.unlink(missing_ok=True)
+            raise OSError(f"the copy could not be read back: {problem}")
         for old in sorted(bdir.glob("auto-*.db"))[:-keep]:
             old.unlink(missing_ok=True)
         return dest
@@ -248,9 +261,13 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     async def backup_loop():
         while True:
             try:
-                await asyncio.to_thread(auto_backup)
-            except Exception:
+                if await asyncio.to_thread(auto_backup):
+                    events.write("backup", kind="auto", ok=True)
+                app.state.backup_state.update(ok=True, detail="")
+            except Exception as e:
                 log.exception("automatic backup failed")
+                app.state.backup_state.update(ok=False, detail=type(e).__name__)
+                events.write("backup", kind="auto", ok=False, error=type(e).__name__)
             await asyncio.sleep(max(60.0, auto_every / 6))
 
     async def _start_backups():
@@ -281,6 +298,9 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
             delay = float(os.environ.get("MENTOROS_VOICE_WARMUP_DELAY", "15"))
             threading.Event().wait(delay)
             w = app.state.voice_warm
+            if learning.settings()["low_memory"]:
+                w.update(state="skipped", detail="low-memory mode is on")
+                return
             w["state"] = "running"
             _, free = memory_gb()
             if free and free < 3.5:
@@ -297,8 +317,27 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     async def _start_voice_warm_up():
         voice_warm_up()
 
+    async def _finish():
+        """Stop answers in progress (what was written so far is saved), then close the database cleanly."""
+        stopped = queue.cancel_all()
+        for _ in range(30):
+            if not queue.busy and not queue.waiting:
+                break
+            await asyncio.sleep(0.1)
+        await viz.close()
+        events.write("stop", answers_stopped=stopped)
+        await asyncio.to_thread(tracer.shutdown)
+        events.close()
+        db.close()
+
+    async def _started():
+        study_tools.purge()
+        events.write("start", **ops.describe_system(), mode=llm.mode)
+
     hooks["start"].append(_start_voice_warm_up)
+    hooks["start"].append(_started)
     hooks["stop"].append(_stop_backups)
+    hooks["stop"].append(_finish)
 
     allowed_hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}", *cfg.extra_hosts}
     max_request_body = 51 * 1024 * 1024
@@ -325,16 +364,61 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
             MAX_AVATAR_BYTES + 1024 * 1024 if path == AVATAR_MODEL_PATH and request.method == "POST" else max_request_body)
         if clen > max_body or (request.method in ("POST", "PUT") and "chunked" in request.headers.get("transfer-encoding", "")):
             return err(413, "too_large", "Request body is too large.", rid)
-        if path.startswith("/api/") and path != "/api/health":
+        def slow_down(seconds: float) -> JSONResponse:
+            r = err(429, "slow_down", "Too many requests at once. Wait a moment and try again.", rid)
+            r.headers["Retry-After"] = str(math.ceil(seconds))
+            return r
+
+        if path.startswith("/api/") and path not in OPEN_PATHS:
             tok = request.headers.get("x-mentoros-token", "")
-            if not hmac.compare_digest(tok, cfg.token):
+            if not hmac.compare_digest(tok.encode(), cfg.token.encode()):
+                if wait := limiter.wait("bad token", 60):
+                    return slow_down(wait)
                 return err(401, "unauthorized", "Missing or invalid local token.", rid)
+            if wait := limiter.wait(limiter.kind(request.method, path)):
+                return slow_down(wait)
+        key, first, fut = request.headers.get("idempotency-key", ""), True, None
+        if key and request.method == "POST" and repeats.PATHS.match(path):
+            if not repeats.KEY.match(key):
+                return err(400, "bad_request", "Invalid Idempotency-Key.", rid)
+            key = f"{path} {key}"
+            fut, first, same = repeats.claim(key, await request.body())
+            if not same:
+                return err(422, "key_reused", "This Idempotency-Key was already used for a different request.", rid)
+            if not first:
+                before = await asyncio.shield(fut)
+                if before is None:
+                    return err(503, "try_again", "The first request did not finish. Try again.", rid)
+                return Response(before[1], before[0], {"Idempotent-Replayed": "true", "Cache-Control": "no-store", "X-Request-ID": rid}, "application/json")
+        t0, result = time.perf_counter(), None
         try:
             resp = await call_next(request)
-        except Exception:  # never leak internals to the client; log locally
+            if fut is not None:
+                body = b"".join([part async for part in resp.body_iterator])
+                result = (resp.status_code, body)
+                resp = Response(body, resp.status_code, {k: v for k, v in resp.headers.items() if k != "content-length"})
+        except Exception as e:  # never leak internals to the client; log locally
             log.exception("request %s failed: %s %s", rid, request.method, path)
-            return err(500, "internal_error", "Unexpected error. See the backend log.", rid)
+            resp = err(500, "internal_error", "Unexpected error. See the backend log.", rid)
+            try:
+                ops.record_error(db, "server", type(e).__name__, ops.where(e), rid)
+            except sqlite3.Error:
+                pass  # the database itself may be the problem; the event below still gets written
+            events.write("error", rid=rid, kind=type(e).__name__, place=ops.where(e))
+        finally:
+            if fut is not None:
+                repeats.finish(key, fut, result)
+        ms = (time.perf_counter() - t0) * 1000
+        route = getattr(request.scope.get("route"), "path", "unknown")  # the pattern, so no ids or search words are kept
+        if path.startswith("/api/"):
+            metrics.add(f"{request.method} {route}", ms, resp.status_code)
+            if resp.status_code >= 400 or ms >= ops.SLOW_MS or request.method != "GET":
+                events.write("request", rid=rid, method=request.method, route=route, status=resp.status_code, ms=round(ms))
         resp.headers["X-Request-ID"] = rid
+        resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Permissions-Policy"] = "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "no-referrer"
         if path.startswith("/api/"):
@@ -348,6 +432,10 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
 
     @app.exception_handler(ApiProblem)
     async def _ap(request: Request, e: ApiProblem):
+        return err(e.status, e.code, e.message, getattr(request.state, "rid", None))
+
+    @app.exception_handler(LessonProblem)
+    async def _lp(request: Request, e: LessonProblem):
         return err(e.status, e.code, e.message, getattr(request.state, "rid", None))
 
     @app.exception_handler(LibraryError)
@@ -394,11 +482,75 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         if st.get("detail"):
             llm_info["detail"] = st["detail"]
         ok = db_ok and st["reachable"] and st["model_installed"]
-        return {"status": "ok" if ok else "degraded", "api_version": API_VERSION, "llm": llm_info, "db_ok": db_ok,
+        return {"alerts": alerts(), "status": "ok" if ok else "degraded", "api_version": API_VERSION, "llm": llm_info, "db_ok": db_ok,
                 "queue": {"busy": queue.busy, "waiting": queue.waiting},
                 "features": {"rag": "fts5-bm25", "code_runner": "minipy", "native_python_runner": "disabled",
                              "voice_tts": "kokoro" if kokoro.available() else "piper" if piper.catalog()["piper"]["available"] else "browser-local-voices",
                              "voice_stt": "faster-whisper" if stt.status()["available"] else "not_available"}}
+
+    def alerts() -> list[str]:
+        out = []
+        if not app.state.backup_state["ok"]:
+            out.append("backup_failed")
+        if shutil.disk_usage(cfg.data_dir).free < 1_000_000_000:
+            out.append("disk_low")
+        return out
+
+    @app.get("/api/live")
+    async def live():
+        return {"live": True}
+
+    @app.get("/api/ready")
+    async def ready():
+        """Ready means lessons, books and saving work. The model may still be missing; /api/health reports that."""
+        def check() -> dict[str, bool]:
+            out = {"database": False, "disk": shutil.disk_usage(cfg.data_dir).free > 100_000_000}
+            try:
+                with db.tx() as c:  # taking the write lock proves that saving works
+                    out["database"] = c.execute("SELECT version FROM schema_version").fetchone()[0] == len(MIGRATIONS)
+            except sqlite3.Error:
+                pass
+            return out
+        checks = await asyncio.to_thread(check)
+        return JSONResponse({"ready": all(checks.values()), "checks": checks}, 200 if all(checks.values()) else 503)
+
+    @app.get("/api/diagnostics")
+    async def diagnostics():
+        name, age = ops.last_backup(cfg.data_dir / "backups")
+        errors = [dict(r) for r in db.q("SELECT source,kind,place,count,first_seen,last_seen FROM app_errors ORDER BY last_seen DESC LIMIT 50")]
+        return {"uptime_s": round(time.time() - metrics.started), "alerts": alerts(), "routes": metrics.snapshot(), "errors": errors,
+                "failed_jobs": viz.failed_jobs(), "last_backup": name, "last_backup_hours": age, "free_disk_gb": round(shutil.disk_usage(cfg.data_dir).free / 1e9, 1),
+                "model_paused": bool(getattr(getattr(llm, "breaker", None), "open", False)), "system": ops.describe_system()}
+
+    @app.delete("/api/diagnostics/errors")
+    async def clear_errors():
+        db.x("DELETE FROM app_errors")
+        return {"deleted": True}
+
+    @app.post("/api/diagnostics/client-error")
+    async def client_error(req: ClientErrorReq, request: Request):
+        await asyncio.to_thread(ops.record_error, db, "interface", req.kind, f"{req.screen} {req.place}".strip(), request.state.rid)
+        return {"recorded": True}
+
+    @app.get("/api/flags")
+    async def get_flags():
+        return [{"name": k, "label": ops.FLAGS[k], "on": v} for k, v in ops.flags(db).items()]
+
+    @app.put("/api/flags/{name}")
+    async def put_flag(name: str, req: FlagReq):
+        if name not in ops.FLAGS:
+            raise ApiProblem(404, "not_found", "Unknown feature.")
+        db.set_setting("flags", {**db.get_setting("flags", {}), name: req.on})
+        return await get_flags()
+
+    @app.post("/api/shutdown")
+    async def shut_down():
+        """Used by the start script, so closing the window finishes answers and closes the database first."""
+        stop = getattr(app.state, "stop_server", None)
+        if stop is None:
+            raise ApiProblem(409, "not_available", "This server can't be stopped from here.")
+        asyncio.get_running_loop().call_later(0.2, stop)
+        return {"stopping": True}
 
     # ---------------- skills / learning ----------------
     @app.get("/api/skills")
@@ -445,190 +597,66 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         return engine.progress(db)
 
     @app.get("/api/xp/ledger")
-    async def ledger():
-        return [dict(r) for r in db.q("SELECT event_key, amount, reason, created_at FROM xp_ledger WHERE user_id=? "
-                                      "ORDER BY id DESC", (USER_ID,))]
+    async def ledger(limit: int | None = Query(default=None, ge=1, le=500), offset: int = Query(default=0, ge=0)):
+        return rows([dict(r) for r in db.q("SELECT event_key, amount, reason, created_at FROM xp_ledger WHERE user_id=? "
+                                      "ORDER BY id DESC LIMIT ? OFFSET ?", (USER_ID, -1 if limit is None else limit, offset))])
 
     # ---------------- chat ----------------
-    def _citation(c: dict) -> dict:
-        return {k: v for k, v in c.items() if not k.startswith("_")}
+    chat.register(app, db, llm, queue, learning, library, lessons, study_tools, events, tracer)
+    study.register(app, study_tools)
 
-    @app.get("/api/chat/sessions")
-    async def sessions():
-        return [dict(r) for r in db.q("SELECT id,title,created_at,updated_at FROM sessions WHERE user_id=? "
-                                      "ORDER BY updated_at DESC", (USER_ID,))]
+    # ---------------- interactive lessons ----------------
+    @app.get("/api/home")
+    async def home():
+        return {**lessons.home(), "today": await asyncio.to_thread(today.view, db)}
 
-    @app.get("/api/chat/sessions/{sid}/messages")
-    async def session_messages(sid: int):
-        if not db.q1("SELECT 1 FROM sessions WHERE id=? AND user_id=?", (sid, USER_ID)):
-            raise ApiProblem(404, "not_found", "Session not found")
-        return [{"id": r["id"], "session_id": r["session_id"], "role": r["role"], "tutor_role": r["tutor_role"],
-                 "content": r["content"], "citations": json.loads(r["citations_json"]), "created_at": r["created_at"]}
-                for r in db.q("SELECT * FROM messages WHERE session_id=? ORDER BY id", (sid,))]
+    @app.post("/api/tools/cards")
+    async def tool_cards(req: tools.CardsReq, request: Request):
+        """Suggested flashcards. Nothing is saved until the learner picks the ones to keep."""
+        language = prompts.language_of([req.text])
+        ask = tools.CARD_TASK.format(n=req.n, text=req.text, language=prompts.turn_language_note(language, req.text) or "")
+        if pipeline.tokens(prompts.BASE) + pipeline.tokens(ask) + 60 * req.n + 300 > learning.context_size():
+            raise ApiProblem(413, "too_long", "This text is too long for the model's current memory. Shorten it, or raise the context size in Settings.")
+        work = asyncio.create_task(learning.generate_json([{"role": "system", "content": prompts.BASE}, {"role": "user", "content": ask}], tools.CARD_SCHEMA, timeout=300))
+        try:
+            while not (await asyncio.wait({work}, timeout=0.5))[0]:
+                if await request.is_disconnected():  # the learner stopped it or left the page: free the model
+                    work.cancel()
+                    raise ApiProblem(499, "cancelled", "Stopped.")
+            data = work.result()
+        except asyncio.TimeoutError:
+            raise ApiProblem(504, "timeout", "Writing the cards took too long. Try a shorter text.") from None
+        except ValueError:
+            data = None
+        cards = tools.clean_cards(data, req.n)
+        if not cards:
+            raise ApiProblem(502, "no_cards", "The model did not write usable cards this time. Try again, or give it a longer text.")
+        return {"cards": cards}
 
-    @app.delete("/api/chat/sessions/{sid}")
-    async def delete_session(sid: int):
-        with db.tx() as c:
-            c.execute("DELETE FROM messages WHERE session_id=?", (sid,))
-            n = c.execute("DELETE FROM sessions WHERE id=? AND user_id=?", (sid, USER_ID)).rowcount
-        if not n:
-            raise ApiProblem(404, "not_found", "Session not found")
+    @app.get("/api/lessons")
+    async def lesson_list():
+        return lessons.list()
+
+    @app.get("/api/lessons/reviews")
+    async def lesson_reviews():
+        return lessons.reviews()
+
+    @app.get("/api/lessons/match")
+    async def lesson_match(q: str):
+        return {"lesson_id": lessons.match(q[:8000])}
+
+    @app.get("/api/lessons/{lesson_id}")
+    async def lesson_open(lesson_id: str):
+        return lessons.open(lesson_id)
+
+    @app.post("/api/lessons/{lesson_id}/action")
+    async def lesson_action(lesson_id: str, action: dict[str, Any]):
+        return lessons.act(lesson_id, action)
+
+    @app.delete("/api/lessons/{lesson_id}")
+    async def lesson_forget(lesson_id: str):
+        lessons.forget(lesson_id)
         return {"deleted": True}
-
-    @app.post("/api/chat/cancel/{request_id}")
-    async def chat_cancel(request_id: str):
-        return {"cancelled": queue.cancel(request_id)}
-
-    @app.post("/api/chat/stream")
-    async def chat_stream(req: ChatReq, request: Request):
-        s = learning.settings()
-        now = iso(utcnow())
-        if req.session_id is not None:
-            if not db.q1("SELECT 1 FROM sessions WHERE id=? AND user_id=?", (req.session_id, USER_ID)):
-                raise ApiProblem(404, "not_found", "Session not found")
-            sid = req.session_id
-        citations: list[dict] = []
-        sources = None
-        teach_note = None
-        if req.teach is not None:
-            page = await asyncio.to_thread(library.page, req.teach.document_id, req.teach.page)
-            citations = [page["citation"]]
-            sources = [(1, page["title"], page["page"], page["text"][:6000])]
-            teach_note = prompts.TEACH_PAGE.format(page=page["page"], title=page["title"])
-        elif req.use_documents:
-            hits = await asyncio.to_thread(library.search, req.message, k=4,
-                                           document_ids=req.document_ids or None)
-            citations = [_citation(h) for h in hits]
-            sources = [(i + 1, h["title"], h["page"], h["_text"][:1200]) for i, h in enumerate(hits)]
-        if req.session_id is None:
-            title = (req.message.strip().splitlines() or ["Tutor chat"])[0][:60]
-            sid = db.x("INSERT INTO sessions (user_id,title,created_at,updated_at) VALUES (?,?,?,?)",
-                       (USER_ID, title, now, now)).lastrowid
-        elif (req.teach is not None or req.use_documents) and not db.q1(
-                "SELECT 1 FROM sessions WHERE id=? AND user_id=?", (sid, USER_ID)):
-            # The learner may delete this session while retrieval is running.
-            raise ApiProblem(404, "not_found", "Session not found")
-        if req.exercise_id:
-            learning.mark_aided(req.exercise_id)
-        skill_ctx = None
-        if req.skill_id:
-            row = db.q1("SELECT s.name, l.body_json FROM skills s JOIN lessons l ON l.skill_id=s.id WHERE s.id=?",
-                        (req.skill_id,))
-            if row:
-                lb = json.loads(row["body_json"])
-                skill_ctx = f"Skill: {row['name']}. Lesson summary: {lb['explanation'][:800]}"
-        memory = [m["content"] for m in db.q("SELECT content FROM memory_items WHERE user_id=? ORDER BY id DESC LIMIT 8",
-                                             (USER_ID,))]
-        history = db.q("SELECT role, content FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 12", (sid,))
-        system = prompts.system_prompt(req.role, s["explanation_style"], s["learner_name"], memory, skill_ctx, sources,
-                                       s["character"], s["language"])
-        if teach_note:
-            system += "\n\n" + teach_note
-        msgs = [{"role": "system", "content": system}]
-        msgs += [{"role": r["role"], "content": r["content"]} for r in reversed(history)]
-        note = prompts.turn_language_note(s["language"], req.message) if req.teach is None else None
-        # The note goes only to the model; the stored message (below) stays exactly what the learner typed.
-        msgs.append({"role": "user", "content": req.message + (f"\n\n{note}" if note else "")})
-        db.x("INSERT INTO messages (session_id,role,tutor_role,content,citations_json,created_at) VALUES (?,?,?,?,?,?)",
-             (sid, "user", None, req.message, "[]", now))
-        request_id = uuid.uuid4().hex[:12]
-        cancel_ev = queue.register(request_id)
-
-        def sse(event: str, data: Any) -> bytes:
-            return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
-
-        async def watch_disconnect():
-            while not cancel_ev.is_set():
-                if await request.is_disconnected():
-                    cancel_ev.set()
-                    return
-                await asyncio.sleep(0.5)
-
-        saved = {"done": False}
-
-        def save_assistant(content: str) -> int:
-            saved["done"] = True
-            mid = db.x("INSERT INTO messages (session_id,role,tutor_role,content,citations_json,created_at) "
-                       "VALUES (?,?,?,?,?,?)", (sid, "assistant", req.role, content, json.dumps(citations),
-                                                iso(utcnow()))).lastrowid
-            db.x("UPDATE sessions SET updated_at=? WHERE id=?", (iso(utcnow()), sid))
-            return mid
-
-        async def gen():
-            watcher = asyncio.create_task(watch_disconnect())
-            text: list[str] = []
-            acquired = False
-            try:
-                yield sse("meta", {"request_id": request_id, "session_id": sid, "queue_position": queue.position(),
-                                   "citations": citations})
-                yield sse("status", {"state": "queued"})
-                acquired = await queue.acquire(cancel_ev)
-                if not acquired:
-                    yield sse("error", {"code": "cancelled", "message": "Cancelled before starting.", "request_id": request_id})
-                    return
-                yield sse("status", {"state": "loading_model"})
-                stats: dict[str, Any] = {}
-                state = None
-                agen = llm.stream_chat(msgs, think=s["think_level"], num_ctx=s["num_ctx"])
-                stop = asyncio.create_task(cancel_ev.wait())
-                read = None
-                try:
-                    while not cancel_ev.is_set():
-                        read = asyncio.ensure_future(anext(agen))
-                        await asyncio.wait((read, stop), return_when=asyncio.FIRST_COMPLETED)
-                        if cancel_ev.is_set():
-                            break
-                        try:
-                            ch = read.result()
-                        except StopAsyncIteration:
-                            break
-                        finally:
-                            read = None
-                        if ch.kind == "thinking" and state != "thinking":
-                            state = "thinking"
-                            yield sse("status", {"state": "thinking"})
-                        elif ch.kind == "content":
-                            if state != "generating":
-                                state = "generating"
-                                yield sse("status", {"state": "generating"})
-                            text.append(ch.text)
-                            yield sse("token", {"text": ch.text})
-                        elif ch.kind == "done":
-                            stats = ch.stats
-                finally:
-                    stop.cancel()
-                    with CancelScope(shield=True):
-                        if read is not None:
-                            read.cancel()
-                            await asyncio.gather(read, return_exceptions=True)
-                        await agen.aclose()
-                content = "".join(text)
-                if cancel_ev.is_set():
-                    content += "\n\n*(stopped)*"
-                mid = save_assistant(content)
-                if cancel_ev.is_set():
-                    yield sse("error", {"code": "cancelled", "message": "Generation stopped.", "request_id": request_id})
-                else:
-                    yield sse("done", {"message_id": mid, "tokens": stats.get("tokens", len(text)),
-                                       "first_token_ms": stats.get("first_token_ms", 0),
-                                       "total_ms": stats.get("total_ms", 0),
-                                       "tokens_per_sec": stats.get("tokens_per_sec", 0.0)})
-            except LLMError as e:
-                yield sse("error", {"code": e.code, "message": e.message, "request_id": request_id})
-            finally:
-                watcher.cancel()
-                if acquired and not saved["done"] and text:
-                    # client went away mid-answer: keep what was generated so history stays consistent
-                    try:
-                        save_assistant("".join(text) + "\n\n*(stopped)*")
-                    except Exception:
-                        log.exception("could not save partial answer")
-                if acquired:
-                    queue.release()
-                queue.release_id(request_id)
-
-        return StreamingResponse(gen(), media_type="text/event-stream",
-                                 headers={"X-Accel-Buffering": "no"})
 
     # ---------------- documents ----------------
     @app.post(DOCUMENT_IMPORT_PATH)
@@ -640,8 +668,23 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         return library.list()
 
     @app.get("/api/documents/search")
-    async def doc_search(q: str, k: int = 5):
-        return [_citation(h) for h in library.search(q, k)]
+    async def doc_search(q: str, k: int = 5, document_id: str | None = None):
+        hits = await asyncio.to_thread(library.search, q[:2000], k, [document_id] if document_id else None)
+        return [chat.public(h) for h in hits]
+
+    @app.get("/api/documents/{doc_id}/page/{page}")
+    async def doc_page(doc_id: str, page: int):
+        return await asyncio.to_thread(library.page, doc_id, page)
+
+    @app.get("/api/documents/{doc_id}/original")
+    async def doc_original(doc_id: str):
+        p = library.original(doc_id)
+        return FileResponse(p, media_type="application/pdf" if p.suffix == ".pdf" else "text/plain; charset=utf-8",
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/documents/{doc_id}/versions")
+    async def doc_versions(doc_id: str):
+        return library.older_versions(doc_id)
 
     @app.get("/api/documents/{doc_id}/pages")
     async def doc_pages(doc_id: str):
@@ -730,7 +773,9 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     @app.get("/api/data/export")
     async def export():
         tables = ["skills", "attempts", "error_events", "mastery_evidence", "xp_ledger", "review_schedule",
-                  "quest_progress", "documents", "memory_items", "sessions", "messages", "settings", "hint_usage", "visualizations", "viz_renders"]
+                  "quest_progress", "documents", "memory_items", "sessions", "messages", "settings", "hint_usage", "visualizations", "viz_renders",
+                  "lesson_state", "lesson_evidence", "lesson_reviews", "document_info",
+                  "notes", "flashcards", "exams", "study_plan", "app_errors", "failed_jobs"]
         data = {t: [dict(r) for r in db.q(f"SELECT * FROM {t}")] for t in tables}
         data["exported_at"] = iso(utcnow())
         data["api_version"] = API_VERSION
@@ -739,15 +784,24 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
 
     backups = cfg.data_dir / "backups"
 
+    def free_name(prefix: str) -> Path:
+        """Two copies made in the same second must not overwrite each other."""
+        stem = prefix + utcnow().strftime("%Y%m%d-%H%M%S")
+        return next(p for n in range(1000) if not (p := backups / f"{stem}{f'-{n}' if n else ''}.db").exists())
+
     @app.post("/api/data/backup")
     async def backup():
-        name = f"mentoros-{utcnow().strftime('%Y%m%d-%H%M%S')}.db"
-        dest = backups / name
-        with db._lock:
-            target = sqlite3.connect(str(dest))
-            db.conn.backup(target)
-            target.close()
-        return {"name": name, "bytes": dest.stat().st_size}
+        dest = free_name("mentoros-")
+        name = dest.name
+
+        def make() -> str | None:
+            db.copy_to(dest)
+            return validate_backup(dest)
+
+        if problem := await asyncio.to_thread(make):
+            dest.unlink(missing_ok=True)
+            raise ApiProblem(500, "backup_failed", f"The backup could not be read back, so it was not kept: {problem}")
+        return {"name": name, "bytes": dest.stat().st_size, "verified": True}
 
     @app.get("/api/data/backups")
     async def list_backups():
@@ -766,12 +820,37 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         problem = await asyncio.to_thread(validate_backup, src)
         if problem:
             raise ApiProblem(422, "bad_backup", f"This backup can't be restored safely: {problem}")
-        with db._lock:
-            s = sqlite3.connect(str(src))
-            s.backup(db.conn)
-            s.close()
-        db.migrate()
-        seed(db)
+        # Keep what is there now. If the restored data doesn't work, it is put back by itself.
+        safety = free_name("mentoros-before-restore-")
+
+        def load(path: Path) -> None:
+            s = sqlite3.connect(str(path))
+            try:
+                with db._lock:
+                    s.backup(db.conn)
+            finally:
+                s.close()
+
+        def swap() -> None:
+            with db._lock:
+                db.copy_to(safety)
+                try:
+                    load(src)
+                    db.migrate()
+                    seed(db)
+                except Exception:
+                    load(safety)
+                    raise
+
+        try:
+            await asyncio.to_thread(swap)
+        except Exception as e:
+            log.exception("restore failed")
+            events.write("restore", ok=False, error=type(e).__name__)
+            raise ApiProblem(500, "restore_failed", "That backup could not be used. Your data is as it was before.") from None
+        events.write("restore", ok=True)
+        for old in sorted(backups.glob("mentoros-before-restore-*.db"))[:-5]:
+            old.unlink(missing_ok=True)
         return {"restored": True}
 
     @app.delete("/api/data")
@@ -779,7 +858,8 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         if req.confirm != "DELETE":
             raise ApiProblem(422, "validation_error", 'Send {"confirm": "DELETE"} to erase all learner data.')
         with db.tx() as c:
-            for t in ["chunks_fts", "chunks", "documents", "messages", "sessions", "memory_items", "error_events",
+            for t in ["chunks_fts", "chunk_offsets", "document_pages", "document_info", "chunks", "documents", "lesson_state",
+                      "lesson_state_recovery", "lesson_evidence", "lesson_reviews", "notes", "flashcards", "exams", "study_plan", "app_errors", "failed_jobs", "messages", "sessions", "memory_items", "error_events",
                       "mastery_evidence", "xp_ledger", "review_schedule", "quest_progress", "hint_usage", "attempts",
                       "settings"]:
                 c.execute(f"DELETE FROM {t}")
@@ -788,7 +868,7 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
             c.execute("DELETE FROM visualizations")
         shutil.rmtree(cfg.data_dir / "documents", ignore_errors=True)
         if req.include_backups:  # backups hold copies of everything that was just erased
-            for f in [*backups.glob("mentoros-*.db"), *backups.glob("auto-*.db")]:
+            for f in [*backups.glob("mentoros-*.db"), *backups.glob("auto-*.db"), *backups.glob("*.part")]:
                 f.unlink(missing_ok=True)
         shutil.rmtree(cfg.data_dir / "viz", ignore_errors=True)
         shutil.rmtree(cfg.data_dir / "avatar", ignore_errors=True)
@@ -828,6 +908,15 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     @app.post("/api/viz/from-attempt/{attempt_id}")
     async def viz_from_attempt(attempt_id: int):
         return await asyncio.to_thread(viz.from_attempt, attempt_id)
+
+    @app.post("/api/viz/failed/{job_id}/retry")
+    async def viz_retry(job_id: str):
+        return viz.retry_failed(job_id)
+
+    @app.delete("/api/viz/failed/{job_id}")
+    async def viz_dismiss(job_id: str):
+        viz.dismiss_failed(job_id)
+        return {"deleted": True}
 
     @app.get("/api/viz/{viz_id}")
     async def viz_get(viz_id: str):
@@ -935,13 +1024,13 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
 
     # ---------------- UI ----------------
     @app.get("/{full_path:path}")
-    async def ui(full_path: str):
+    async def ui(full_path: str, request: Request):
         dist = cfg.ui_dist
         if full_path.startswith("api/"):
             return err(404, "not_found", "Unknown API route")
         target = (dist / full_path).resolve() if full_path else None
         if target and target.is_file() and dist.resolve() in target.parents and target.name != "index.html":
-            return FileResponse(target)
+            return ops.static_file(request, target, forever=target.parent.name == "assets")
         index = dist / "index.html"
         if not index.exists():
             return HTMLResponse("<h1>MentorOS backend is running</h1><p>The UI isn't built yet. Run scripts\\setup.ps1.</p>")

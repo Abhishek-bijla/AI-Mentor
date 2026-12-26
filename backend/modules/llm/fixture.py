@@ -30,6 +30,10 @@ class FixtureLLM:
             props = format.get("properties", {})
             if "questions" in props:
                 return json.dumps(self._quiz(last))
+            if "cards" in props:
+                return json.dumps({"cards": [{"front": "What does a stack remove first?", "back": "The item added last."},
+                                             {"front": "What does a queue remove first?", "back": "The item added first."},
+                                             {"front": "What does a queue remove first?", "back": "A repeat that must be dropped."}]})
             if "code" in props and "expected_output" not in props:
                 return json.dumps({"title": "Fixture practice", "prompt": "What does this print?",
                                    "code": "total = 0\nfor i in range(4):\n    total += i\nprint(total)"})
@@ -57,8 +61,10 @@ class FixtureLLM:
         }]}
 
     async def stream_chat(self, messages: list[dict[str, str]], *, think: str = "low", num_ctx: int = 4096,
-                          format: dict | None = None) -> AsyncIterator[Chunk]:
-        self.calls.append({"messages": messages, "think": think, "num_ctx": num_ctx, "format": format})
+                          format: dict | None = None, num_predict: int | None = None,
+                          keep_alive: str = "30m", temperature: float | None = None) -> AsyncIterator[Chunk]:
+        self.calls.append({"messages": messages, "think": think, "num_ctx": num_ctx, "format": format,
+                           "num_predict": num_predict})
         text = self._answer(messages, format)
         slow = "__SLOW__" in (messages[-1]["content"] if messages else "")
         yield Chunk("thinking", "fixture-thinking")
