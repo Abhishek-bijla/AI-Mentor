@@ -63,7 +63,8 @@ def classify(message: str, has_history: bool = False) -> Intent:
         n = int(_WORD_N.get(hit.group(1), 0) or hit.group(1))
         words = "35 to 60" if n <= 2 else "60 to 100" if n <= 4 else "130 to 200" if n <= 7 else "280 to 400"
         return intent("exam", f"This is a {n}-mark university exam answer. Write {words} words: definition first, then the points "
-                              "that earn marks. No greeting, no quiz and no closing question.", 160 if n <= 2 else 280 if n <= 4 else 480 if n <= 7 else 900)
+                              "that earn marks. Write the finished answer as it would stand on the paper, not advice about what to mention, "
+                              "with a tiny example if the topic has code. No greeting, no quiz and no closing question.", 160 if n <= 2 else 280 if n <= 4 else 480 if n <= 7 else 900)
     if re.fullmatch(r"(hi+|hello|hey|namaste|thanks?|thank you|ok(ay)?|kaise ho|good (morning|evening|night))[\s!.?]*", low):
         return Intent("chat", "Reply in one or two friendly sentences.", 120, lang, False)
     if re.search(r"\b(code|program|function|script|loop|test)\b.*\b(fail|error|wrong|crash|bug|not work|doesn'?t work|nahi chal)|traceback|\berror:", low):

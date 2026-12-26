@@ -618,16 +618,20 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         if pipeline.tokens(prompts.BASE) + pipeline.tokens(ask) + 60 * req.n + 300 > learning.context_size():
             raise ApiProblem(413, "too_long", "This text is too long for the model's current memory. Shorten it, or raise the context size in Settings.")
         work = asyncio.create_task(learning.generate_json([{"role": "system", "content": prompts.BASE}, {"role": "user", "content": ask}], tools.CARD_SCHEMA, timeout=300))
+        gone = asyncio.create_task(request.receive())
         try:
-            while not (await asyncio.wait({work}, timeout=0.5))[0]:
-                if await request.is_disconnected():  # the learner stopped it or left the page: free the model
-                    work.cancel()
-                    raise ApiProblem(499, "cancelled", "Stopped.")
+            # The body is read, so the next message can only be the hang-up. (is_disconnected() never sees it behind this app's middleware.)
+            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():  # the learner stopped it or left the page: free the model
+                raise ApiProblem(499, "cancelled", "Stopped.")
             data = work.result()
         except asyncio.TimeoutError:
             raise ApiProblem(504, "timeout", "Writing the cards took too long. Try a shorter text.") from None
         except ValueError:
             data = None
+        finally:
+            work.cancel()
+            gone.cancel()
         cards = tools.clean_cards(data, req.n)
         if not cards:
             raise ApiProblem(502, "no_cards", "The model did not write usable cards this time. Try again, or give it a longer text.")

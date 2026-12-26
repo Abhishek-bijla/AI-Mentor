@@ -4,6 +4,7 @@ import pytest
 from modules.study import today
 from modules.tutor import tools
 
+from tests.conftest import TOKEN
 from tests.integration.test_learner_record import ask, system
 
 
@@ -86,3 +87,41 @@ def test_editing_an_old_note_keeps_the_day_it_was_written(client):
     db.x("UPDATE notes SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day') WHERE id=?", (n,))
     v = today.view(db)
     assert v["notes"] == 1 and v["streak"] == 2
+
+
+def test_leaving_the_card_maker_frees_the_model(make_client):
+    """Over a real connection, because the test client cannot hang up."""
+    import asyncio
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+    from modules.llm.fixture import FixtureLLM
+
+    class Slow(FixtureLLM):
+        async def stream_chat(self, *a, **k):
+            await asyncio.sleep(30)
+            yield  # never reached
+
+    c, app = make_client(llm=Slow())
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        with pytest.raises(httpx.ReadTimeout):  # hang up after a second
+            r = httpx.post(f"http://127.0.0.1:{port}/api/tools/cards", json={"text": "stacks"}, headers={"X-MentorOS-Token": TOKEN, "Host": "testserver"}, timeout=1)
+            pytest.fail(r.text)
+        end = time.time() + 4
+        while app.state.queue.busy and time.time() < end:
+            time.sleep(0.1)
+        assert not app.state.queue.busy
+    finally:
+        server.should_exit = True
+        t.join(5)

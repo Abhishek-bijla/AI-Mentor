@@ -247,7 +247,8 @@ def source_block(n: int, title: str, page: int, text: str) -> str:
 EVIDENCE_NOTE = {
     "book": "BOOK-ONLY MODE: use only the numbered sources. If they do not answer the question, say what is missing.",
     "mixed": "MIXED MODE: cite book claims as [n], and say 'general knowledge' for anything the sources do not support.",
-    "none": "The learner's books had no passage on this. Use general knowledge, say so once, and cite nothing.",
+    "none": "The learner's books had no passage on this. Use general knowledge, say so once, and cite nothing. "
+            "You have not seen the books, so never say what they cover, only that no passage on this was found.",
     "general": "No book was searched. Do not cite pages or sources.",
 }
 CONFLICT_NOTE = ("These passages come from different editions or versions of one book. If they disagree, say so and name the "
