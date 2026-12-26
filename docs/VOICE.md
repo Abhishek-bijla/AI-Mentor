@@ -90,6 +90,6 @@ The time is from the end of the learner's speech to the first words of the answe
 | Model runs on | Before early reading | With early reading |
 |---|---|---|
 | Processor (default) | 43.6 s | 30.9 s |
-| Built-in graphics (`OLLAMA_IGPU_ENABLE=1`, not turned on) | 21.6 s | 19.1 s |
+| Built-in graphics (`OLLAMA_IGPU_ENABLE=1`, optional) | 21.6 s | 19.1 s |
 
 The tests used a recorded question fed into the browser's microphone. Speaker loudness and echo in a real room are not measured.
