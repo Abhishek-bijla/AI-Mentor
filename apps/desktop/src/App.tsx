@@ -45,7 +45,7 @@ const Settings = lazy(() => load.settings().then((m) => ({ default: m.Settings }
 const Visualize = lazy(() => load.visualize().then((m) => ({ default: m.Visualize })));
 
 export type Screen = "home" | "lesson" | "library" | "practice" | "progress" | "tools" | "chat" | "notes" | "plan" | "exam" | "skills" | "visualize" | "settings";
-export interface Place { screen: Screen; lesson?: string; book?: string; tool?: string; question?: string }
+export interface Place { screen: Screen; lesson?: string; book?: string; chapters?: boolean; tool?: string; question?: string }
 export type Go = (to: Place) => void;
 
 const FLAG: Partial<Record<Screen, string>> = { plan: "study_plan", exam: "timed_exams" };
@@ -72,13 +72,14 @@ export function readPlace(hash: string): Place {
   let id = "";
   try { id = decodeURIComponent(rest.join("/")); } catch { /* a damaged link opens its main screen */ }
   if (head === "lesson" && id) return { screen: "lesson", lesson: id };
+  if (head === "library" && id.endsWith("/chapters")) return { screen: "library", book: id.slice(0, -9), chapters: true };
   if (head === "library" && id) return { screen: "library", book: id };
   if (head === "tools" && TOOLS.some((t) => t.id === id)) return { screen: "tools", tool: id };
   if (head === "exam") return { screen: "exam" };
   if (head === "reviews") return { screen: "practice" }; // links saved by earlier versions
   return { screen: ALL.some((n) => n.id === head) ? (head as Screen) : "home" };
 }
-const toHash = (p: Place) => "#" + p.screen + (p.lesson ? "/" + encodeURIComponent(p.lesson) : p.book ? "/" + encodeURIComponent(p.book) : p.tool ? "/" + p.tool : "");
+const toHash = (p: Place) => "#" + p.screen + (p.lesson ? "/" + encodeURIComponent(p.lesson) : p.book ? "/" + encodeURIComponent(p.book) + (p.chapters ? "/chapters" : "") : p.tool ? "/" + p.tool : "");
 
 function useHealth() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -228,13 +229,13 @@ export function App() {
             <ErrorBoundary key={screen + (place.lesson ?? place.tool ?? "")}><Suspense fallback={<div className="page"><Skeleton lines={6} label="Opening" /></div>}><div className="screen-in">
             {screen === "home" && <Home go={go} />}
             {screen === "lesson" && place.lesson && <Workspace key={place.lesson} lessonId={place.lesson} question={question} onQuestionUsed={used} onLibrary={() => go({ screen: "library" })} />}
-            {screen === "library" && <Library openBook={place.book} />}
+            {screen === "library" && <Library openBook={place.book} openChapters={place.chapters} />}
             {screen === "tools" && <Tools go={go} tool={place.tool} />}
             {screen === "practice" && <Practice go={go} />}
             {screen === "exam" && <Exam go={go} />}
             {screen === "notes" && <Notes />}
             {screen === "plan" && <Plan go={go} />}
-            {screen === "progress" && <Progress onAsk={(q) => go({ screen: "chat", question: q })} />}
+            {screen === "progress" && <Progress onAsk={(q) => go({ screen: "chat", question: q })} onChapters={(book) => go({ screen: "library", book, chapters: true })} />}
             {screen === "chat" && <Chat question={question} onQuestionUsed={used} onLesson={(lesson) => go({ screen: "lesson", lesson })} />}
             {screen === "skills" && <Learn />}
             {screen === "visualize" && <Visualize />}

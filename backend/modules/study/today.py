@@ -12,7 +12,8 @@ ACTIVITY = {
     "problems": ("SELECT created_at AS at FROM lesson_evidence WHERE user_id=:u AND kind IN ('assisted','independent','recall') "
                  "UNION ALL SELECT created_at FROM attempts WHERE user_id=:u AND correct=1"),
     "reviews": ("SELECT completed_at AS at FROM lesson_reviews WHERE user_id=:u AND status IN ('passed','retry') "
-                "UNION ALL SELECT completed_at FROM review_schedule WHERE user_id=:u AND completed_at IS NOT NULL"),
+                "UNION ALL SELECT completed_at FROM review_schedule WHERE user_id=:u AND completed_at IS NOT NULL "
+                "UNION ALL SELECT finished_at FROM chapter_checks WHERE user_id=:u AND finished_at IS NOT NULL"),
     "notes": ("SELECT created_at AS at, id FROM notes WHERE user_id=:u AND deleted_at IS NULL "
               "UNION SELECT updated_at, id FROM notes WHERE user_id=:u AND deleted_at IS NULL"),  # the day it was written and the day it was last changed
 }

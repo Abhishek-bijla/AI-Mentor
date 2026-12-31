@@ -9,8 +9,10 @@ from typing import Any
 from app.db import USER_ID, Database, iso, parse_iso, utcnow
 from modules.lessons.base import EN, InputError
 from modules.lessons.service import INTERVALS, LessonProblem, Lessons
+from modules.study.chapters import Chapters
 
 GRACE = timedelta(seconds=5)  # an answer sent just before the bell still counts
+TIME = {"weak": 1.5}  # a weak chapter gets half as much time again as its pages alone would
 
 
 def today() -> date:
@@ -211,25 +213,35 @@ class Study:
                     self.lessons.record_solved(it["lesson_id"], it["inputs"], aided=st["helped"])
 
     # ---------------- study plan ----------------
-    def make_plan(self, title: str, exam_date: str, topics: list[str]) -> dict[str, Any]:
+    def make_plan(self, title: str, exam_date: str, topics: list[str], chapter_ids: list[int] | None = None) -> dict[str, Any]:
         topics = list(dict.fromkeys(t.strip() for t in topics if t.strip()))
+        chapters = [Chapters(self.db).one(c) for c in dict.fromkeys(chapter_ids or [])]
         try:
             end = date.fromisoformat(exam_date)
         except ValueError:
             raise LessonProblem(422, "invalid_input", "Choose an exam date.") from None
         days = (end - today()).days
-        if not topics or len(topics) > 60 or any(len(t) > 200 for t in topics):
-            raise LessonProblem(422, "invalid_input", "List between 1 and 60 topics, one per line.")
+        if not topics and not chapters or len(topics) + len(chapters) > 60 or any(len(t) > 200 for t in topics):
+            raise LessonProblem(422, "invalid_input", "Choose between 1 and 60 chapters and topics.")
         if not 1 <= days <= 365:
             raise LessonProblem(422, "invalid_input", "The exam date must be between tomorrow and a year from now.")
         keep = max(1, days // 5) if days >= 3 else 0   # last fifth of the time is for revision only
         study, items = days - keep, []
-        for i, t in enumerate(topics):
-            d = i * study // len(topics)
-            lesson = self.lessons.match(t)
-            items.append({"day": d, "topic": t, "kind": "study", "lesson_id": lesson, "done": False})
-            if days >= 3:
-                items.append({"day": min(d + 3, days - 1), "topic": t, "kind": "review", "lesson_id": lesson, "done": False})
+        books = {c["document_id"] for c in chapters}
+        pages = [c["last_page"] - c["first_page"] + 1 for c in chapters]
+        usual = sum(pages) / len(pages) if pages else 1.0  # a typed topic has no pages, so it gets an average share
+        # (what the entry says, share of the study time, study it first?)
+        work = [({"topic": c["title"] + (f" ({c['book']})" if len(books) > 1 else ""), "lesson_id": None, "chapter_id": c["id"]},
+                 n * TIME.get(c["level"], 1.0), c["level"] != "strong") for c, n in zip(chapters, pages)]
+        work += [({"topic": t, "lesson_id": self.lessons.match(t)}, usual, True) for t in topics]
+        whole, before = sum(w for _, w, first in work if first), 0.0
+        for entry, share, first in work:
+            d = min(study - 1, int(before * study / whole + 1e-9)) if first else 0
+            if first:
+                before += share
+                items.append({"day": d, **entry, "kind": "study", "done": False})
+            if days >= 3 or not first:  # a strong chapter only comes back once, halfway through
+                items.append({"day": min(d + 3, days - 1) if first else days // 2, **entry, "kind": "review", "done": False})
         if keep:
             items.append({"day": days - 1, "topic": "Timed exam on everything", "kind": "exam", "lesson_id": None, "done": False})
         order = {"study": 0, "review": 1, "exam": 2}
@@ -242,13 +254,21 @@ class Study:
 
     def plan(self) -> dict[str, Any] | None:
         r = self.db.q1("SELECT plan_json FROM study_plan WHERE user_id=?", (USER_ID,))
-        return {**json.loads(r["plan_json"]), "today": today().isoformat()} if r else None
+        if not r:
+            return None
+        p = json.loads(r["plan_json"])
+        wanted = [i["chapter_id"] for i in p["items"] if i.get("chapter_id")]
+        now = {c["id"]: c for c in Chapters(self.db).some(wanted)} if wanted else {}
+        for i in p["items"]:  # where the learner stands today, not when the plan was made. A removed book leaves only the title.
+            if c := now.get(i.pop("chapter_id", None)):
+                i["chapter"] = {k: c[k] for k in ("id", "document_id", "level", "first_page", "last_page")}
+        return {**p, "today": today().isoformat()}
 
     def tick(self, item: int, done: bool) -> dict[str, Any]:
-        p = self.plan()
+        r = self.db.q1("SELECT plan_json FROM study_plan WHERE user_id=?", (USER_ID,))
+        p = json.loads(r["plan_json"]) if r else None
         if not p or not 0 <= item < len(p["items"]):
             raise LessonProblem(404, "not_found", "That plan entry doesn't exist.")
-        p.pop("today")
         p["items"][item]["done"] = done
         self.db.x("UPDATE study_plan SET plan_json=?, updated_at=? WHERE user_id=?", (json.dumps(p, ensure_ascii=False), iso(utcnow()), USER_ID))
         return self.plan()

@@ -7,6 +7,7 @@ import { useDebounced } from "../lib/useDebounced";
 import { PageReader, SourceList } from "../components/Sources";
 import { QuizCard } from "../components/QuizCard";
 import { TeachView } from "./Teach";
+import { ChaptersView } from "./Chapters";
 import { fmtBytes } from "../lib/format";
 import { Icon } from "../components/Icon";
 
@@ -25,14 +26,17 @@ const count = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one
 /** What was just opened comes into view, because a long shelf of books can push it off the screen. */
 function Reveal({ on, children }: { on: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => ref.current?.scrollIntoView?.({ block: "start" }), [on]);
+  // Braces matter: newer browsers return a promise from scrollIntoView, and React would try to call it as a cleanup.
+  useEffect(() => { void ref.current?.scrollIntoView?.({ block: "start" }); }, [on]);
   return <div ref={ref} className="reveal">{children}</div>;
 }
 
-export function Library({ openBook }: { openBook?: string }) {
+export function Library({ openBook, openChapters }: { openBook?: string; openChapters?: boolean }) {
   const [reading, setReading] = useState<{ id: string; page: number; highlight?: string } | null>(null);
   const [older, setOlder] = useState<{ added: DocumentInfo; old: { id: string; title: string }[] } | null>(null);
-  useEffect(() => { if (openBook) setReading({ id: openBook, page: 1 }); }, [openBook]);
+  useEffect(() => { if (openBook && !openChapters) setReading({ id: openBook, page: 1 }); }, [openBook, openChapters]);
+  const [chaptersOf, setChaptersOf] = useState<string | null>(null);
+  useEffect(() => { if (openBook && openChapters) setChaptersOf(openBook); }, [openBook, openChapters]);
   const docs = useAsync(() => api.documents(), []);
   const fileRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
@@ -45,6 +49,7 @@ export function Library({ openBook }: { openBook?: string }) {
   const [quizBusy, setQuizBusy] = useState<string | null>(null);
   const settings = useAsync(() => api.settings(), []);
   const [teachDoc, setTeachDoc] = useState<DocumentInfo | null>(null);
+  const [teachOnly, setTeachOnly] = useState<number[] | undefined>(undefined);
   // One tutor chat session per document, reused when the Teach view is reopened.
   const [teachSessions, setTeachSessions] = useState<Record<string, number>>({});
 
@@ -82,6 +87,7 @@ export function Library({ openBook }: { openBook?: string }) {
       if (quiz?.doc.id === d.id) setQuiz(null);
       if (teachDoc?.id === d.id) setTeachDoc(null);
       if (reading?.id === d.id) setReading(null);
+      if (chaptersOf === d.id) setChaptersOf(null);
       setResults((r) => r?.filter((c) => c.document_id !== d.id) ?? null);
       docs.reload();
     } catch (e) {
@@ -136,6 +142,7 @@ export function Library({ openBook }: { openBook?: string }) {
   };
 
   const list = docs.data;
+  const chapterDoc = list?.find((d) => d.id === chaptersOf);
   return (
     <div className="page wide library">
       <header className="screen-head">
@@ -165,6 +172,7 @@ export function Library({ openBook }: { openBook?: string }) {
           <ul>
             <li><strong>Read</strong> <span className="muted">page by page, with search across every book</span></li>
             <li><strong>Teach me</strong> <span className="muted">explains one page at a time and takes questions</span></li>
+            <li><strong>Chapters</strong> <span className="muted">shows which chapters you know and which need work</span></li>
             <li><strong>Quiz me</strong> <span className="muted">writes practice questions that quote the page</span></li>
           </ul>
           <button type="button" onClick={() => fileRef.current?.click()}>Choose a file</button>
@@ -200,7 +208,8 @@ export function Library({ openBook }: { openBook?: string }) {
                   </div>
                   <div className="row">
                     <button type="button" onClick={() => setReading({ id: d.id, page: 1 })} disabled={d.chunks === 0}>Read</button>
-                    <button type="button" data-testid={`teach-${d.id}`} onClick={() => setTeachDoc(d)} disabled={d.chunks === 0 || teachDoc?.id === d.id}>Teach me</button>
+                    <button type="button" data-testid={`teach-${d.id}`} onClick={() => { setTeachOnly(undefined); setTeachDoc(d); }} disabled={d.chunks === 0 || (teachDoc?.id === d.id && !teachOnly)}>Teach me</button>
+                    <button type="button" data-testid={`chapters-${d.id}`} onClick={() => setChaptersOf(d.id)} disabled={d.chunks === 0 || chaptersOf === d.id}>Chapters</button>
                     <button type="button" onClick={() => quizMe(d)} disabled={quizBusy != null || d.chunks === 0}>{quizBusy === d.id ? "Writing questions" : "Quiz me"}</button>
                     <button type="button" className="text" onClick={() => del(d)} aria-label={`Remove ${d.title}`}>Remove</button>
                   </div>
@@ -210,10 +219,15 @@ export function Library({ openBook }: { openBook?: string }) {
           </section>
         </>
       ) : null}
+      {chapterDoc ? (
+        <Reveal on={chapterDoc.id}><ChaptersView key={chapterDoc.id} doc={chapterDoc} onClose={() => setChaptersOf(null)} onStart={() => { setReading(null); setTeachDoc(null); setQuiz(null); setResults(null); }} onRead={(page, highlight) => setReading({ id: chapterDoc.id, page, highlight })}
+          onTeach={(pages) => { setTeachOnly(pages); setTeachDoc(chapterDoc); }} /></Reveal>
+      ) : null}
       {reading ? <Reveal on={`${reading.id}:${reading.page}`}><PageReader documentId={reading.id} page={reading.page} highlight={reading.highlight} onClose={() => setReading(null)} /></Reveal> : null}
       {teachDoc ? (
-        <Reveal on={teachDoc.id}><TeachView
-          key={teachDoc.id}
+        <Reveal on={`${teachDoc.id}:${teachOnly ?? ""}`}><TeachView
+          key={`${teachDoc.id}:${teachOnly ?? ""}`}
+          only={teachOnly}
           doc={teachDoc}
           settings={settings.data}
           sessionId={teachSessions[teachDoc.id] ?? null}

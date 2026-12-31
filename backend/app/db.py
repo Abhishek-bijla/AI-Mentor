@@ -191,6 +191,19 @@ MIGRATIONS: list[str] = [
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, params_json TEXT NOT NULL, reason TEXT NOT NULL, failed_at TEXT NOT NULL
     );
     """,
+    # 6: chapters of the learner's books and the checks on them (adds only)
+    """
+    CREATE TABLE book_chapters (
+        id INTEGER PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, position INTEGER NOT NULL,
+        title TEXT NOT NULL, first_page INTEGER NOT NULL, last_page INTEGER NOT NULL, source TEXT NOT NULL, UNIQUE (document_id, position)
+    );
+    CREATE TABLE chapter_checks (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, chapter_id INTEGER NOT NULL REFERENCES book_chapters(id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL, finished_at TEXT, later INTEGER NOT NULL, helped INTEGER NOT NULL, state_json TEXT NOT NULL
+    );
+    CREATE INDEX chapter_checks_chapter ON chapter_checks(chapter_id, finished_at);
+    CREATE UNIQUE INDEX chapter_checks_open ON chapter_checks(user_id, chapter_id) WHERE finished_at IS NULL;
+    """,
 ]
 
 USER_ID = 1  # single local learner

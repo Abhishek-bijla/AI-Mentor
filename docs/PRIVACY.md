@@ -24,6 +24,6 @@ Deleting app data does not remove copies you previously exported or the separate
 
 ## Questions about your own learning (2026-12-27)
 
-When you ask "how am I doing?" or press "Analyse my learning", the app reads your lessons, exercises, mistakes, cards, notes, exams, plan,
+When you ask "how am I doing?" or press "Analyse my learning", the app reads your lessons, exercises, mistakes, cards, notes, exams, plan, chapter checks,
 book titles and chat titles from its database and gives a short summary to the model on this laptop (`backend/modules/tutor/overview.py`).
 The app works out every number, strength, weak spot and next step; the model only words them. Nothing is sent to another computer.

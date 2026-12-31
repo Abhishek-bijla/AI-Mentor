@@ -51,7 +51,8 @@ class FixtureLLM:
         # Extract the passage between PASSAGE markers so evidence is verbatim.
         passage = prompt.split("PASSAGE:", 1)[-1].strip()
         parts = [p.strip() for p in passage.replace("\n", " ").split(".")]
-        sentence = next((p for p in parts if len(p) >= 20), passage[:120])[:120]
+        before = prompt.split("ALREADY ASKED", 1)[1].split("PASSAGE:", 1)[0] if "ALREADY ASKED" in prompt else ""
+        sentence = next((p for p in parts if len(p) >= 20 and p[:120] not in before), passage[:120])[:120]
         return {"questions": [{
             "question": "Which statement appears in the passage?",
             "options": [sentence, "None of the passage is about this.", "The passage says the opposite.",

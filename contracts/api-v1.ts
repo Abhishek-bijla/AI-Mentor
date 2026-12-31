@@ -14,7 +14,7 @@
  */
 
 export const API_VERSION = "1";
-export const CONTRACT_REVISION = "1.12"; // 1.1 friend/teach/voice · 1.2 character · 1.3 language · 1.4 visualizations · 1.5 realism · 1.6 caption translation · 1.7 speech-to-text + Kokoro voices · 1.8 own 3D model · 1.9 voice warm-up, Hindi Kokoro, mastered audio · 1.10 interactive lessons, source modes, finish reasons, printed pages, low-memory mode · 1.11 health details, feature switches, undo, pages of long lists · 1.12 study tools, today and the last seven days on Home
+export const CONTRACT_REVISION = "1.13"; // 1.1 friend/teach/voice · 1.2 character · 1.3 language · 1.4 visualizations · 1.5 realism · 1.6 caption translation · 1.7 speech-to-text + Kokoro voices · 1.8 own 3D model · 1.9 voice warm-up, Hindi Kokoro, mastered audio · 1.10 interactive lessons, source modes, finish reasons, printed pages, low-memory mode · 1.11 health details, feature switches, undo, pages of long lists · 1.12 study tools, today and the last seven days on Home · 1.13 chapters, chapter checks, plans from chapters, what is remembered
 
 export interface ApiError {
   error: {
@@ -279,6 +279,7 @@ export interface HomeView {
   today: TodayView;
   continue: { lesson_id: string; title: string; where: string; updated_at: string } | null;
   review: LessonReview | null; reviews_due: number;
+  chapters_due?: Chapter[]; // 1.13
   books: { id: string; title: string; pages: number; warning: string | null; created_at: string }[];
   lessons: LessonSummary[];
 }
@@ -325,9 +326,37 @@ export interface ExamQuestion {
 }
 export interface Exam { id: number; started_at: string; ends_at: string; finished_at: string | null; minutes: number; seconds_left: number; questions: ExamQuestion[]; correct: number | null; helped: boolean }
 export interface ExamSummary { id: number; finished_at: string; total: number; correct: number }
-// GET /api/plan -> {plan} · POST /api/plan {title, exam_date, topics} · POST /api/plan/tick {item, done} · DELETE
-export interface PlanItem { id: number; date: string; topic: string; kind: "study" | "review" | "exam"; lesson_id: string | null; done: boolean }
+// GET /api/plan -> {plan} · POST /api/plan {title, exam_date, topics?, chapter_ids? (1.13)} · POST /api/plan/tick {item, done} · DELETE
+export interface PlanItem { id: number; date: string; topic: string; kind: "study" | "review" | "exam"; lesson_id: string | null; done: boolean;
+  chapter?: Pick<Chapter, "id" | "document_id" | "level" | "first_page" | "last_page"> } // 1.13: a chapter of the learner's book, with where they stand today
 export interface StudyPlan { title: string; exam_date: string; today: string; items: PlanItem[] }
+
+// Chapters of the learner's own books and checks on them (1.13). The model writes the questions, so keys are estimates and a check earns no XP.
+// GET /api/documents/{id}/chapters -> BookChapters · GET /api/chapters -> Chapter[] with at least one finished check · PUT /api/chapters/{id} {title} -> Chapter
+// POST /api/chapters/{id}/check -> ChapterCheck (new, or the open one) · GET/DELETE /api/checks/{id} (DELETE only while open)
+// POST /api/checks/{id}/question -> writes the next question (slow, stops when the request is aborted) · PUT /api/checks/{id}/answer {index, choice}
+// POST /api/checks/{id}/finish · PUT /api/checks/{id}/dispute {index, wrong}, only after the end. Each returns ChapterCheck.
+export interface Chapter {
+  id: number; document_id: string; book: string; title: string; first_page: number; last_page: number; can_check: boolean;
+  level: "new" | "weak" | "unsure" | "good" | "strong"; // worked out by the server from stored answers
+  due_at: string | null; due: boolean; checks: number;
+  counted: number; correct: number; helped: boolean; missed: number[]; // the last finished check; missed = pages
+  open_check: number | null;
+}
+// GET /api/remembering -> first checks compared with the newest later check done without help. first/later are average shares (0 to 1).
+export interface Remembering {
+  chapters: { title: string; book: string; document_id: string; first: { counted: number; correct: number }; later: { counted: number; correct: number }; later_at: string }[];
+  enough: boolean; needed: number; first: number | null; later: number | null; lesson_reviews: { passed: number; total: number };
+}
+export interface BookChapters { document_id: string; title: string; found_by: "headings" | "pages"; chapters: Chapter[] }
+export interface CheckQuestion {
+  question: string; options: string[]; choice: number | null; // -1 = "I don't know"
+  answer_index?: number; correct?: boolean; evidence?: string; page?: number; disputed?: boolean; // only after the end
+}
+export interface ChapterCheck {
+  id: number; chapter: Chapter; later: boolean; started_at: string; finished_at: string | null; helped: boolean;
+  planned: number; questions: CheckQuestion[]; counted: number; correct: number; missed: number[];
+}
 
 // POST /api/documents/{id}/quiz body {n: number (1-5), page?: number (1.2: only that page)} -> QuizQuestion[]
 export interface QuizQuestion {

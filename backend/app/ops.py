@@ -96,7 +96,7 @@ def where(e: BaseException) -> str:
 class RateLimiter:
     """Token buckets. The app has one user, so this guards against a runaway page or script, not against other people."""
     PER_MINUTE = {"heavy": 40, "chat": 30, "speech": 240, "write": 600, "read": 2400}
-    HEAVY = re.compile(r"^/api/(documents/import|documents/[^/]+/quiz|data/|avatar/model$|tools/cards$|viz/(generate|[^/]+/(render|translate))|learning/(practice|attempts/[^/]+/feedback))")
+    HEAVY = re.compile(r"^/api/(documents/import|documents/[^/]+/quiz|checks/[^/]+/question|data/|avatar/model$|tools/cards$|viz/(generate|[^/]+/(render|translate))|learning/(practice|attempts/[^/]+/feedback))")
 
     def __init__(self) -> None:
         self.on = os.environ.get("MENTOROS_RATE_LIMIT", "on") != "off"

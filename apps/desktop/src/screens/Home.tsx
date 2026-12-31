@@ -107,6 +107,12 @@ export function Home({ go }: { go: Go }) {
           </div>
         </section>
       ) : null}
+      {h?.chapters_due?.length ? (
+        <section className="due" aria-label="Chapter to check again" data-testid="due-chapter">
+          <div><strong>Check again: {h.chapters_due[0].title}</strong><p className="muted">{h.chapters_due[0].book}{h.chapters_due.length > 1 ? ` · and ${h.chapters_due.length - 1} more` : ""}</p></div>
+          <button type="button" onClick={() => go({ screen: "library", book: h.chapters_due![0].document_id, chapters: true })}>Open chapters</button>
+        </section>
+      ) : null}
       {h ? <Today t={h.today} due={h.reviews_due} go={go} /> : null}
       {h ? (
         <section aria-label="Study tools">

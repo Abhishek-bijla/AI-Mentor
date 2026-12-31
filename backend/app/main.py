@@ -19,6 +19,7 @@ from fastapi import FastAPI, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from app import chapters as chapter_routes
 from app import chat, ops, study, tracing
 from app.config import Config
 from app.chat import rows
@@ -27,6 +28,7 @@ from modules.avatar import MAX_AVATAR_BYTES, AvatarError, AvatarStore
 from modules.game import engine
 from modules.lessons.service import LessonProblem, Lessons
 from modules.study import today
+from modules.study.chapters import Chapters
 from modules.study.service import Study
 from modules.llm.base import GenerationQueue, LLMError
 from modules.llm.fixture import FixtureLLM
@@ -217,6 +219,7 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     viz = VizService(db, learning, queue, cfg.data_dir)
 
     study_tools = Study(db, lessons)
+    chapters = Chapters(db)
     events, metrics, limiter, repeats = ops.EventLog(cfg.data_dir / "logs"), ops.Metrics(), ops.RateLimiter(), ops.Repeats()
     tracer = tracing.provider(cfg.data_dir / "logs")
 
@@ -604,11 +607,13 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
     # ---------------- chat ----------------
     chat.register(app, db, llm, queue, learning, library, lessons, study_tools, events, tracer)
     study.register(app, study_tools)
+    chapter_routes.register(app, chapters, lambda msgs: learning.generate_json(msgs, prompts.QUIZ_SCHEMA, timeout=300))
 
     # ---------------- interactive lessons ----------------
     @app.get("/api/home")
     async def home():
-        return {**lessons.home(), "today": await asyncio.to_thread(today.view, db)}
+        return {**lessons.home(), "today": await asyncio.to_thread(today.view, db),
+                "chapters_due": [c for c in await asyncio.to_thread(chapters.checked) if c["due"]]}
 
     @app.post("/api/tools/cards")
     async def tool_cards(req: tools.CardsReq, request: Request):
@@ -673,15 +678,18 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
 
     @app.get("/api/documents/search")
     async def doc_search(q: str, k: int = 5, document_id: str | None = None):
+        chapters.book_opened(document_id)
         hits = await asyncio.to_thread(library.search, q[:2000], k, [document_id] if document_id else None)
         return [chat.public(h) for h in hits]
 
     @app.get("/api/documents/{doc_id}/page/{page}")
     async def doc_page(doc_id: str, page: int):
+        chapters.book_opened(doc_id)
         return await asyncio.to_thread(library.page, doc_id, page)
 
     @app.get("/api/documents/{doc_id}/original")
     async def doc_original(doc_id: str):
+        chapters.book_opened(doc_id)
         p = library.original(doc_id)
         return FileResponse(p, media_type="application/pdf" if p.suffix == ".pdf" else "text/plain; charset=utf-8",
                             headers={"Cache-Control": "no-store"})
@@ -779,7 +787,7 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         tables = ["skills", "attempts", "error_events", "mastery_evidence", "xp_ledger", "review_schedule",
                   "quest_progress", "documents", "memory_items", "sessions", "messages", "settings", "hint_usage", "visualizations", "viz_renders",
                   "lesson_state", "lesson_evidence", "lesson_reviews", "document_info",
-                  "notes", "flashcards", "exams", "study_plan", "app_errors", "failed_jobs"]
+                  "notes", "flashcards", "exams", "study_plan", "app_errors", "failed_jobs", "book_chapters", "chapter_checks"]
         data = {t: [dict(r) for r in db.q(f"SELECT * FROM {t}")] for t in tables}
         data["exported_at"] = iso(utcnow())
         data["api_version"] = API_VERSION
@@ -862,7 +870,7 @@ def create_app(config: Config | None = None, llm=None, stt_factory=None) -> Fast
         if req.confirm != "DELETE":
             raise ApiProblem(422, "validation_error", 'Send {"confirm": "DELETE"} to erase all learner data.')
         with db.tx() as c:
-            for t in ["chunks_fts", "chunk_offsets", "document_pages", "document_info", "chunks", "documents", "lesson_state",
+            for t in ["chapter_checks", "book_chapters", "chunks_fts", "chunk_offsets", "document_pages", "document_info", "chunks", "documents", "lesson_state",
                       "lesson_state_recovery", "lesson_evidence", "lesson_reviews", "notes", "flashcards", "exams", "study_plan", "app_errors", "failed_jobs", "messages", "sessions", "memory_items", "error_events",
                       "mastery_evidence", "xp_ledger", "review_schedule", "quest_progress", "hint_usage", "attempts",
                       "settings"]:

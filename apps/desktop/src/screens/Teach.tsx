@@ -39,9 +39,11 @@ export interface TeachViewProps {
   sessionId: number | null;
   onSession: (sessionId: number) => void;
   onClose: () => void;
+  /** Teach only these pages, such as the ones missed in a chapter check. */
+  only?: number[];
 }
 
-export function TeachView({ doc, settings, sessionId: initialSession, onSession, onClose }: TeachViewProps) {
+export function TeachView({ doc, settings, sessionId: initialSession, onSession, onClose, only }: TeachViewProps) {
   const companion = useCompanion();
   const { setActivity, say, setTeachActive, noteUserMessage } = companion;
   const [pages, setPages] = useState<DocumentPage[] | null>(null);
@@ -69,11 +71,13 @@ export function TeachView({ doc, settings, sessionId: initialSession, onSession,
     let alive = true;
     api
       .documentPages(doc.id)
-      .then((ps) => alive && setPages(ps))
+      .then((ps) => alive && setPages(only ? ps.filter((p) => only.includes(p.page)) : ps))
       .catch((e) => alive && setPagesErr(errorText(e)));
     return () => {
       alive = false;
     };
+    // The parent gives this view a new key when the pages change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id]);
 
   useEffect(() => {

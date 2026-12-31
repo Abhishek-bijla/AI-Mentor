@@ -1,9 +1,10 @@
-import type { Progress as ProgressT, SpeedStat } from "../api/contract";
+import type { Progress as ProgressT, Remembering, SpeedStat } from "../api/contract";
 import { api } from "../api/client";
 import { useAsync } from "../lib/useAsync";
 import { xpBar } from "../lib/xp";
 import { ErrorBox, Skeleton } from "../components/Common";
 import { SkillTree } from "../components/SkillTree";
+import { chapterNote, LevelBadge } from "./Chapters";
 import { fmtDate, fmtMs, pct } from "../lib/format";
 
 export function XpBarView({ p }: { p: Pick<ProgressT, "xp_total" | "level" | "level_floor_xp" | "next_level_xp"> }) {
@@ -62,7 +63,30 @@ const QUESTIONS: [string, string][] = [
   ["Explain my mistakes", "Go through my mistakes so far and tell me what to fix first."],
 ];
 
-export function Progress({ onAsk }: { onAsk?: (question: string) => void } = {}) {
+/** First tries next to later ones, in the learner's own numbers. It states a direction only when there is enough to compare. */
+export function RememberingView({ r }: { r: Remembering }) {
+  const n = r.chapters.length;
+  const gain = r.enough ? Math.round((r.later! - r.first!) * 100) : 0;
+  return (
+    <>
+      <p>{!n ? "Nothing to compare yet. Check a chapter, then check it again when the app asks. The two results will appear here side by side."
+        : !r.enough ? `Too early to say. Check ${r.needed} more ${r.needed === 1 ? "chapter" : "chapters"} a second time to see a direction.`
+          : <strong>{Math.abs(gain) < 5 ? "About the same" : gain > 0 ? "You remember more now" : "You remember less now"}: {pct(r.first!)} right the first time, {pct(r.later!)} days later without help, over {n} chapters.</strong>}</p>
+      {n ? (
+        <table className="data-table">
+          <thead><tr><th scope="col">Chapter</th><th scope="col">First check</th><th scope="col">Later, without help</th></tr></thead>
+          <tbody>{r.chapters.map((c) => <tr key={`${c.document_id}-${c.title}`}><td>{c.title}</td><td>{c.first.correct} of {c.first.counted}</td><td>{c.later.correct} of {c.later.counted}</td></tr>)}</tbody>
+        </table>
+      ) : null}
+      {r.lesson_reviews.total ? <p>Lesson reviews passed: {r.lesson_reviews.passed} of {r.lesson_reviews.total}.</p> : null}
+      {n ? <p className="muted">The questions differ each time and only a few are asked, so small differences mean little. This can't tell how much of the change is due to the app.</p> : null}
+    </>
+  );
+}
+
+export function Progress({ onAsk, onChapters }: { onAsk?: (question: string) => void; onChapters?: (book: string) => void } = {}) {
+  const chapters = useAsync(() => api.chapters(), []);
+  const memory = useAsync(() => api.remembering(), []);
   const p = useAsync(() => api.progress(), []);
   const lessons = useAsync(() => api.lessons(), []);
   const d = p.data;
@@ -92,6 +116,26 @@ export function Progress({ onAsk }: { onAsk?: (question: string) => void } = {})
           ))}
         </ul>
         <p className="muted">Reading, study time and XP never count as evidence of understanding.</p>
+      </section>
+      <section aria-label="Your books" data-testid="book-chapters">
+        <h2>Your books</h2>
+        <ErrorBox error={chapters.error} retry={chapters.reload} />
+        {!chapters.data && !chapters.error ? <Skeleton lines={2} /> : null}
+        {chapters.data?.length === 0 ? <p className="muted">No chapter checked yet. In the Library, choose Chapters next to a book.</p> : null}
+        <ul className="lines">
+          {chapters.data?.map((c) => (
+            <li key={c.id} className="evidence-row">
+              <div><strong>{c.title}</strong> <LevelBadge level={c.level} /><p className="muted">{c.book} · {chapterNote(c)}</p></div>
+              {onChapters ? <button type="button" onClick={() => onChapters(c.document_id)}>Open</button> : null}
+            </li>
+          ))}
+        </ul>
+        {chapters.data?.length ? <p className="muted">The AI writes these questions, so read the result as a sign, not as proof. They earn no XP.</p> : null}
+      </section>
+      <section aria-label="Do you remember more?" data-testid="remembering">
+        <h2>Do you remember more?</h2>
+        <ErrorBox error={memory.error} retry={memory.reload} />
+        {memory.data ? <RememberingView r={memory.data} /> : null}
       </section>
       <h2>Python track activity</h2>
       <ErrorBox error={p.error} retry={p.reload} />

@@ -40,7 +40,8 @@ class ExamAnswerReq(BaseModel):
 class PlanReq(BaseModel):
     title: str = Field(default="", max_length=120)
     exam_date: str = Field(max_length=10)
-    topics: list[str] = Field(max_length=60)
+    topics: list[str] = Field(default_factory=list, max_length=60)
+    chapter_ids: list[int] = Field(default_factory=list, max_length=60)
 
 
 class TickReq(BaseModel):
@@ -119,7 +120,7 @@ def register(app: FastAPI, study: Study) -> None:
     async def plan(): return {"plan": study.plan()}
 
     @app.post("/api/plan")
-    async def plan_make(r: PlanReq): return {"plan": study.make_plan(r.title, r.exam_date, r.topics)}
+    async def plan_make(r: PlanReq): return {"plan": study.make_plan(r.title, r.exam_date, r.topics, r.chapter_ids)}
 
     @app.post("/api/plan/tick")
     async def plan_tick(r: TickReq): return {"plan": study.tick(r.item, r.done)}

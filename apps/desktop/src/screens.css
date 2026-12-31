@@ -32,6 +32,16 @@
 .library .book > .row { flex: none; }
 .reveal { scroll-margin-top: 16px; margin: 16px 0; }
 
+/* Chapters */
+.chapters fieldset { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; } .chapters legend { font-size: 1.125rem; font-weight: 700; padding: 0 0 8px; }
+.chapter { display: flex; flex-flow: row wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 0; } .chapter > form { flex: 1; }
+.chapter form input { flex: 1 1 200px; min-width: 0; } .chapter-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; } .chapter-text p { margin: 4px 0 0; }
+.level-badge { display: inline-block; margin-left: 6px; padding: 1px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: .8125rem; font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.level-badge[data-level="strong"], .level-badge[data-level="good"] { background: var(--accent-soft); color: var(--accent); border-color: transparent; } .level-badge[data-level="weak"] { border-color: currentColor; }
+.check-review { padding-left: 24px; } .check-review > li { padding: 12px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; } .check-review p { margin: 4px 0; }
+
+.book-picker { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px 12px; margin: 0; min-width: 0; max-height: 320px; overflow: auto; } .book-picker > * { margin-top: 6px; } .plan-form .book-picker input[type="checkbox"] { width: 18px; flex: none; margin: 4px 0 0; } .book-picker .check { display: flex; align-items: flex-start; gap: 8px; } .book-picker select { max-width: 100%; min-height: 40px; } .book-picker .check span { overflow-wrap: anywhere; }
+
 /* Practice */
 .review-row > div:first-child { min-width: 0; } .review-row > .row { flex: none; }
 .python-track h3 { font-size: 1rem; margin: 16px 0 4px; } .python-track .card { box-shadow: none; }

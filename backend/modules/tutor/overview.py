@@ -10,6 +10,7 @@ from typing import Any
 from app.db import USER_ID, Database, parse_iso, utcnow
 from modules.game import engine
 from modules.lessons.service import Lessons
+from modules.study.chapters import Chapters
 from modules.study.service import Study
 from modules.tutor.pipeline import content_terms
 
@@ -40,6 +41,9 @@ def asked(message: str) -> bool:
     return bool(_ASKS.search(" ".join(message.split())))
 
 
+CHAPTER_LEVEL = {"weak": "weak", "unsure": "not sure yet", "good": "good so far, needs a later check", "strong": "strong, passed a later check without help"}
+
+
 def _day(iso: str) -> str:
     return parse_iso(iso).strftime("%d %b %Y").lstrip("0")
 
@@ -61,13 +65,15 @@ def _notes(notes: list[dict[str, Any]], question: str) -> list[str]:
     return out
 
 
-def next_steps(lessons: list[dict], due: list[dict], cards_due: int, track_due: int, plan_today: list[dict], books: list[Any]) -> list[str]:
+def next_steps(lessons: list[dict], due: list[dict], cards_due: int, track_due: int, plan_today: list[dict], books: list[Any], chapters: list[dict]) -> list[str]:
     """What to do next, most useful first: what is due, what is planned, what is weak, what is unfinished, what is new."""
     steps = [f"Review {_some([d['concept'] for d in due], 3)} (due now)"] if due else []
     if track_due:
         steps.append(f"Do {track_due} Python review{'s' * (track_due > 1)} on the Practice screen (due now)")
     if cards_due:
         steps.append(f"Go through {cards_due} flashcard{'s' * (cards_due > 1)} (due now)")
+    steps += [f"Check the chapter '{c['title']}' of '{c['book']}' again in the Library (due now)" for c in chapters if c["due"]][:1]
+    steps += [f"Reread page {', '.join(map(str, c['missed'][:4]))} of '{c['book']}' with Teach me" for c in chapters if c["level"] == "weak" and not c["due"] and c["missed"]][:1]
     steps += [f"From the study plan for today: {i['topic']} ({i['kind']})" for i in plan_today[:2]]
     level = lambda *names: [x["concept"] for x in lessons if x["standing"]["level"] in names]  # noqa: E731
     if (helped := level("assisted", "reviewed")):
@@ -127,15 +133,23 @@ def summary(db: Database, lessons: Lessons, study: Study, question: str = "") ->
     else:
         out.append("Study plan: none.")
     out.append("Books: " + ("; ".join(f"{b['title']} ({b['pages']} pages)" for b in books) if books else "none imported") + ".")
+    chapters = Chapters(db).checked()
+    if chapters:
+        out.append("Book chapters checked (questions written by the AI, so treat this as a sign, not proof):")
+        for c in chapters[:10]:
+            pages = f", missed on page {', '.join(map(str, c['missed'][:6]))}" if c["missed"] else ""
+            out.append(f"- {c['title']} ({c['book']}): {CHAPTER_LEVEL[c['level']]}, last check {c['correct']} of {c['counted']} right{pages}")
     if chats:
         out.append("Recent chats: " + "; ".join(f"{' '.join(c['title'].split())[:60]} ({_day(c['updated_at'])})" for c in chats) + ".")
     strong = [x["concept"] for x in touched if x["standing"]["level"] in ("independent", "recalled")] + [s["name"] for s in p["skills"] if s["exercises_solved"]]
     wrong_in = [r["name"] for r in db.q("SELECT s.name, COUNT(*) n FROM error_events e JOIN skills s ON s.id=e.skill_id WHERE e.user_id=? AND e.category<>'none' "
                                         "GROUP BY s.id ORDER BY n DESC LIMIT 4", (USER_ID,))]
     weak = [x["concept"] for x in touched if x["standing"]["first_error"] or x["standing"]["level"] in ("assisted", "reviewed")] + wrong_in
+    strong += [c["title"] for c in chapters if c["level"] == "strong"]
+    weak += [c["title"] for c in chapters if c["level"] == "weak"]
     out.append("Going well (shown by solved problems): " + (_some(strong) if strong else "nothing yet, because no problem has been solved") + ".")
     out.append("Weak (shown by mistakes or needing help): " + (_some(weak) if weak else "nothing recorded yet") + ".")
-    steps = next_steps(all_lessons, due, cards_due, p["reviews_due"], today_items, books)
+    steps = next_steps(all_lessons, due, cards_due, p["reviews_due"], today_items, books, chapters)
     out.append("Next steps, worked out by the app, most useful first: " + "; ".join(f"{i}. {s}" for i, s in enumerate(steps, 1)) + ".")
     return "\n".join(out)
 
